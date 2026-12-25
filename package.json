@@ -1,0 +1,57 @@
+{
+  "name": "@yyamak/butwhy",
+  "version": "0.1.0",
+  "description": "Learn with Claude and ChatGPT: select any part of an answer and ask a side question without derailing the chat. Runs locally on your own Claude Code or Codex sign-in.",
+  "keywords": [
+    "claude",
+    "claude-code",
+    "codex",
+    "chatgpt",
+    "learning",
+    "llm",
+    "ai",
+    "chat",
+    "branching",
+    "side-chat",
+    "interactive",
+    "local-first"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yamak/butwhy.git"
+  },
+  "homepage": "https://github.com/yamak/butwhy#readme",
+  "bugs": "https://github.com/yamak/butwhy/issues",
+  "type": "module",
+  "bin": {
+    "butwhy": "bin/butwhy.js"
+  },
+  "files": [
+    "bin",
+    "server",
+    "public"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node bin/butwhy.js",
+    "dev": "node --watch-path=server bin/butwhy.js --no-open",
+    "test": "node --test",
+    "check-secrets": "node scripts/check-secrets.js",
+    "prepublishOnly": "npm run check-secrets && npm test"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@fontsource-variable/hanken-grotesk": "^6.0.0",
+    "@fontsource-variable/jetbrains-mono": "^6.0.0",
+    "@fontsource-variable/literata": "^6.0.0",
+    "@highlightjs/cdn-assets": "^11.13.0",
+    "dompurify": "^3.5.2",
+    "katex": "^0.19.2",
+    "marked": "^18.4.4"
+  }
+}

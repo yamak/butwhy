@@ -1,0 +1,695 @@
+import { lang, messages, setLang, tr } from '/i18n.js';
+import { renderMarkdown } from '/markdown.js';
+import { updateWidgetTheme } from '/widgets.js';
+import { applyMark, rangeToOffsets, removeMarks } from '/anchors.js';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const svg = (d) => `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICONS = {
+  sidebar: svg('<rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M8 4v12"/>'),
+  plus: svg('<path d="M10 4.5v11M4.5 10h11"/>'),
+  search: svg('<circle cx="9" cy="9" r="4.8"/><path d="m12.7 12.7 3.3 3.3"/>'),
+  theme: svg('<circle cx="10" cy="10" r="6.5"/><path d="M10 3.5v13a6.5 6.5 0 0 0 0-13Z" fill="currentColor"/>'),
+  send: svg('<path d="M10 16V4.5M5 9.2l5-4.9 5 4.9"/>'),
+  stop: svg('<rect x="6" y="6" width="8" height="8" rx="1.5" fill="currentColor"/>'),
+  close: svg('<path d="m5.5 5.5 9 9m0-9-9 9"/>'),
+  trash: svg('<path d="M4 6h12M8 6V4.2h4V6m-6.5 0 .7 9.8h7.6l.7-9.8"/>'),
+  copy: svg('<rect x="7" y="7" width="9" height="9" rx="2"/><path d="M4.5 13V6A1.5 1.5 0 0 1 6 4.5h7"/>'),
+  retry: svg('<path d="M15.5 10a5.5 5.5 0 1 1-1.7-4M14.5 3v3.3h-3.3"/>'),
+  down: svg('<path d="m6.5 8.5 3.5 3.5 3.5-3.5"/>'),
+  check: svg('<path d="m5 10.5 3.3 3.3L15 6.7"/>'),
+  back: svg('<path d="M11.5 5 6.5 10l5 5"/>'),
+};
+document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = ICONS[el.dataset.icon]; });
+
+const store = {
+  get: (k, fallback) => { try { return JSON.parse(localStorage[k]) ?? fallback; } catch { return fallback; } },
+  set: (k, v) => { localStorage[k] = JSON.stringify(v); },
+};
+
+const state = {
+  sessions: [], providers: null, session: null,
+  open: null,          // id of the open side thread, 'list' or null
+  choice: store.get('choice', { provider: 'claude', model: '' }),
+  sideChoice: null,    // null: same model as the main thread
+  pending: null,       // the selection in the ask popup
+};
+
+async function api(method, path, body) {
+  const res = await fetch(`/api${path}`, {
+    method, headers: { 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+  }).catch(() => { throw new Error(tr('offline')); });
+  const data = await res.json();
+  if (!res.ok) throw new Error(messages.en[`err_${data.code}`] ? tr(`err_${data.code}`) : data.error);
+  return data;
+}
+
+let toastTimer;
+function toast(text) {
+  $('#toast').textContent = text;
+  $('#toast').classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('#toast').classList.remove('on'), 4500);
+}
+const attempt = (fn) => async (...args) => { try { return await fn(...args); } catch (err) { toast(err.message); } };
+
+// ---------- Models ----------
+const PROVIDER = { claude: 'Claude', codex: 'ChatGPT' };
+const sideChoice = () => state.sideChoice ?? state.choice;
+
+function modelLabel({ provider, model }) {
+  const known = state.providers?.[provider]?.models ?? [];
+  return labelOf(known.find((m) => m.id === model)) ?? (model || PROVIDER[provider]);
+}
+const labelOf = (m) => m && (m.label ?? tr('claudeDefault'));
+
+/** Why a provider can't be used, in words. */
+function problem(id) {
+  const reason = state.providers?.[id]?.reason;
+  if (!state.providers) return tr('checking');
+  if (reason === 'missing') return tr('missing', { cmd: id });
+  if (reason === 'signed_out') return tr('signedOut', { cmd: id === 'claude' ? 'claude auth login' : 'codex login' });
+  return reason;
+}
+
+/** Falls back to the first available model when the saved choice is gone. */
+function normalizeChoice(choice) {
+  const valid = (c) => state.providers?.[c.provider]?.models.some((m) => m.id === c.model);
+  if (!state.providers || valid(choice)) return choice;
+  const provider = [choice.provider, ...Object.keys(PROVIDER)].find((p) => state.providers[p]?.ready);
+  return provider ? { provider, model: state.providers[provider].models[0].id } : choice;
+}
+
+function modelMenu(button, current, onPick) {
+  closeMenu();
+  const menu = document.createElement('div');
+  menu.className = 'menu';
+  menu.setAttribute('role', 'menu');
+  menu.innerHTML = Object.entries(PROVIDER).map(([id, name]) => {
+    const p = state.providers?.[id];
+    const items = p?.ready
+      ? p.models.map((m) => {
+        const on = current.provider === id && current.model === m.id;
+        return `<button role="menuitemradio" aria-checked="${on}" data-provider="${id}" data-model="${esc(m.id)}">${esc(labelOf(m))}${on ? ICONS.check : ''}</button>`;
+      }).join('')
+      : `<p>${esc(problem(id))}</p>`;
+    return `<div class="menu-head">${name}</div>${items}`;
+  }).join('');
+  document.body.append(menu);
+  const r = button.getBoundingClientRect();
+  const h = menu.offsetHeight;
+  menu.style.left = `${Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${r.top - h - 6 > 8 ? r.top - h - 6 : Math.min(r.bottom + 6, innerHeight - h - 8)}px`;
+  menu.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    onPick({ provider: b.dataset.provider, model: b.dataset.model });
+    closeMenu();
+    button.focus();
+  });
+  menu.addEventListener('keydown', (e) => {
+    const all = [...menu.querySelectorAll('button')];
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step) { e.preventDefault(); all.at((all.indexOf(document.activeElement) + step) % all.length)?.focus(); }
+  });
+  ($('[aria-checked="true"]', menu) ?? $('button', menu))?.focus();
+}
+const closeMenu = () => $('.menu')?.remove();
+
+// ---------- Composer ----------
+function createComposer({ placeholder, choice, setChoice, onSend, onStop }) {
+  const el = document.createElement('form');
+  el.className = 'composer';
+  el.innerHTML = `<textarea rows="1"></textarea>
+    <div class="composer-bar"><button type="button" class="model-btn"></button><button class="send"></button></div>`;
+  const input = $('textarea', el), model = $('.model-btn', el), send = $('.send', el);
+  let busy = false;
+  const fit = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 260)}px`; };
+  const refresh = () => {
+    input.placeholder = placeholder();
+    input.setAttribute('aria-label', placeholder());
+    model.innerHTML = `<span class="dot ${choice().provider}"></span>${esc(modelLabel(choice()))}${ICONS.down}`;
+    model.setAttribute('aria-label', tr('model', { name: modelLabel(choice()) }));
+    send.innerHTML = busy ? ICONS.stop : ICONS.send;
+    send.setAttribute('aria-label', busy ? tr('stop') : tr('send'));
+    send.disabled = !busy && !input.value.trim();
+  };
+  const submit = async () => {
+    if (busy) return;
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = ''; fit(); refresh();
+    try { await onSend(text); } catch (err) {
+      if (!input.value) input.value = text; // don't lose the question
+      fit(); refresh(); toast(err.message);
+    }
+  };
+  input.addEventListener('input', () => { fit(); refresh(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
+  });
+  el.addEventListener('submit', (e) => { e.preventDefault(); if (busy) onStop(); else submit(); });
+  model.addEventListener('click', (e) => { e.stopPropagation(); modelMenu(model, choice(), (c) => { setChoice(c); refresh(); }); });
+  refresh();
+  return { el, input, refresh, setBusy(b) { busy = b; refresh(); } };
+}
+
+const setMainChoice = (c) => { state.choice = c; store.set('choice', c); refreshComposers(); };
+const setSideChoice = (c) => { state.sideChoice = c; refreshComposers(); };
+
+const mainComposer = createComposer({
+  placeholder: () => (state.session ? tr('continueMain') : tr('ask')), choice: () => state.choice, setChoice: setMainChoice,
+  onStop: () => stopThread('main'),
+  onSend: async (text) => {
+    if (!state.session) {
+      const session = await api('POST', '/sessions', { text, ...state.choice });
+      adopt(session);
+      location.hash = session.id;
+    } else {
+      adopt(await api('POST', `/sessions/${state.session.id}/threads/main/messages`, { text, ...state.choice }));
+    }
+    scrollToLastQuestion($('#scroll'), $('#thread'));
+  },
+});
+$('#main-composer').append(mainComposer.el);
+
+const sideComposer = createComposer({
+  placeholder: () => tr('continueSide'), choice: sideChoice, setChoice: setSideChoice,
+  onStop: () => stopThread(state.open),
+  onSend: async (text) => {
+    adopt(await api('POST', `/sessions/${state.session.id}/threads/${state.open}/messages`, { text, ...sideChoice() }));
+    scrollToLastQuestion($('.panel-scroll'), $('.panel-scroll'));
+  },
+});
+function refreshComposers() { mainComposer.refresh(); sideComposer.refresh(); }
+
+const stopThread = attempt(async (threadId) => {
+  const m = state.session?.threads[threadId]?.messages.at(-1);
+  if (m?.status === 'streaming') await api('POST', `/sessions/${state.session.id}/messages/${m.id}/stop`);
+});
+
+// ---------- Messages ----------
+const threadsOn = (messageId) => Object.values(state.session.threads).filter((t) => t.anchor?.messageId === messageId);
+const isBusy = (thread) => thread?.messages.at(-1)?.status === 'streaming';
+
+function renderThread(container, thread) {
+  const have = new Map([...container.children].map((el) => [el.dataset.id, el]));
+  thread.messages.forEach((m, i) => {
+    let el = have.get(m.id);
+    have.delete(m.id);
+    if (!el) {
+      el = document.createElement('article');
+      el.className = `msg ${m.role}`;
+      el.dataset.id = m.id;
+      el.innerHTML = m.role === 'user' ? '<div class="q"></div>' : '<div class="body"></div><div class="foot"></div>';
+    }
+    if (container.children[i] !== el) container.insertBefore(el, container.children[i] ?? null);
+    if (m.role === 'user') $('.q', el).textContent = m.text;
+    else renderAnswer(el, m, m === thread.messages.at(-1));
+  });
+  have.forEach((el) => el.remove());
+}
+
+function renderAnswer(el, m, isLast) {
+  const body = $('.body', el);
+  const anchors = threadsOn(m.id).map((t) => ({ id: t.id, color: t.color, ...t.anchor }));
+  removeMarks(body, new Set(anchors.map((a) => a.id)));
+  renderMarkdown(body, m.text, {
+    streaming: m.status === 'streaming',
+    onBlock: (block) => anchors.forEach((a) => applyMark(body, a, block)),
+  });
+  anchors.forEach((a) => applyMark(body, a));
+  el.classList.toggle('streaming', m.status === 'streaming');
+
+  const foot = $('.foot', el);
+  const key = [m.status, isLast, m.modelName, m.error, !!m.text, anchors.length].join('|');
+  if (foot._key === key) return;
+  foot._key = key;
+  if (m.status === 'streaming') {
+    foot.innerHTML = m.text ? '' : `<span class="thinking">${esc(tr('thinking', { name: PROVIDER[m.provider] }))}</span>`;
+    return;
+  }
+  const note = m.status === 'error' ? `<p class="error">${esc(tr('failed', { error: m.error }))}</p>`
+    : m.status === 'stopped' ? `<p class="stopped">${esc(tr('stopped'))}</p>` : '';
+  foot.innerHTML = `${note}<div class="tools"><span class="by"><span class="dot ${m.provider}"></span>${esc(m.modelName ?? PROVIDER[m.provider])}</span>
+    ${m.text ? `<button class="icon-btn" data-act="copy" aria-label="${esc(tr('copyAnswer'))}" title="${esc(tr('copy'))}">${ICONS.copy}</button>` : ''}
+    ${isLast && !anchors.length ? `<button class="icon-btn" data-act="retry" aria-label="${esc(tr('retry'))}" title="${esc(tr('retry'))}">${ICONS.retry}</button>` : ''}</div>`;
+}
+
+/** Moves the new question to the top. The page then stays still while the answer streams below. */
+function scrollToLastQuestion(scroller, container) {
+  const q = [...container.querySelectorAll('.msg.user')].at(-1);
+  if (!q) return;
+  const top = q.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 24;
+  scroller.scrollTo({ top, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+
+// ---------- Main view ----------
+function renderMain() {
+  const { session } = state;
+  document.body.classList.toggle('empty', !session);
+  document.title = session ? `${session.title} · ButWhy` : 'ButWhy';
+  if (document.activeElement !== $('#title')) $('#title').value = session?.title ?? '';
+  mainComposer.setBusy(isBusy(session?.threads.main));
+  if (!session) {
+    $('#thread').innerHTML = `<div class="hello"><h1>${esc(tr('helloTitle'))}</h1>
+      <p>${tr('helloText', { mark: `<mark data-color="0">${esc(tr('helloMark'))}</mark>` })}</p></div>`;
+    $('#margin').innerHTML = '';
+    return;
+  }
+  $('.hello')?.remove();
+  renderThread($('#thread'), session.threads.main);
+  const count = Object.keys(session.threads).length - 1;
+  $('#notes-btn').hidden = !count;
+  $('#notes-btn').textContent = tr('sideCount', { n: count });
+  renderMargin();
+}
+
+function renderMargin() {
+  const margin = $('#margin');
+  if (!state.session) return;
+  const notes = Object.values(state.session.threads).filter((t) => t.parent === 'main');
+  const wide = $('#main').clientWidth >= 1040;
+  $('#page').classList.toggle('wide', wide && notes.length > 0);
+  if (!wide || !notes.length) { margin.innerHTML = ''; markActive(); return; }
+  const have = new Map([...margin.children].map((el) => [el.dataset.thread, el]));
+  const base = $('#page').getBoundingClientRect().top;
+  const placed = notes.map((t) => {
+    const mark = $(`#thread mark[data-thread="${t.id}"]`);
+    let el = have.get(t.id);
+    have.delete(t.id);
+    if (!el) {
+      el = document.createElement('button');
+      el.className = 'note';
+      el.dataset.thread = t.id;
+      el.dataset.color = t.color;
+      margin.append(el);
+    }
+    const follow = t.messages.filter((m) => m.role === 'user').length - 1;
+    const html = `<span class="note-q">${esc(t.messages[0].text)}</span>${isBusy(t) ? `<span class="note-meta">${esc(tr('writing'))}</span>` : follow ? `<span class="note-meta">${esc(tr('moreCount', { n: follow }))}</span>` : ''}`;
+    if (el._html !== html) { el.innerHTML = html; el._html = html; }
+    return { el, top: mark ? mark.getBoundingClientRect().top - base - 6 : Infinity };
+  }).filter((n) => { n.el.hidden = n.top === Infinity; return !n.el.hidden; }).sort((a, b) => a.top - b.top);
+  have.forEach((el) => el.remove());
+  let floor = 0;
+  for (const { el, top } of placed) {
+    const y = Math.max(top, floor);
+    el.style.top = `${y}px`;
+    floor = y + el.offsetHeight + 8;
+  }
+  markActive();
+}
+
+function markActive() {
+  document.querySelectorAll('mark[data-thread], .note').forEach((el) => el.classList.toggle('active', el.dataset.thread === state.open));
+}
+
+// ---------- Side panel ----------
+function renderPanel() {
+  const panel = $('#panel');
+  const { session } = state;
+  if (state.open && state.open !== 'list' && !session?.threads[state.open]) state.open = null;
+  document.body.classList.toggle('panel-open', !!state.open && !!session);
+  if (!state.open || !session) { panel.innerHTML = ''; delete panel.dataset.view; markActive(); return; }
+
+  if (state.open === 'list') {
+    delete panel.dataset.color;
+    panel.dataset.view = 'list';
+    const item = (t, depth) => `<button class="list-note" data-thread="${t.id}" data-color="${t.color}" style="--depth:${depth}">
+      <span class="quote-line">${esc(t.anchor.quote)}</span><span>${esc(t.messages[0].text)}</span></button>${children(t.id, depth + 1)}`;
+    const order = session.threads.main.messages.map((m) => m.id);
+    const children = (parent, depth) => Object.values(session.threads).filter((t) => t.parent === parent)
+      .sort((a, b) => (order.indexOf(a.anchor.messageId) - order.indexOf(b.anchor.messageId)) || a.anchor.start - b.anchor.start)
+      .map((t) => item(t, depth)).join('');
+    panel.innerHTML = `<header><h2>${esc(tr('sides'))}</h2><button class="icon-btn" data-act="close-panel" aria-label="${esc(tr('closePanel'))}">${ICONS.close}</button></header>
+      <div class="panel-scroll list">${children('main', 0)}</div>`;
+    markActive();
+    return;
+  }
+
+  const thread = session.threads[state.open];
+  if (panel.dataset.view !== thread.id) {
+    panel.dataset.view = thread.id;
+    panel.dataset.color = thread.color;
+    const nested = thread.parent !== 'main';
+    const back = esc(nested ? tr('back') : tr('allSides'));
+    panel.innerHTML = `<header>
+        <button class="icon-btn" data-act="panel-back" aria-label="${back}" title="${back}">${ICONS.back}</button>
+        <h2>${esc(nested ? tr('sideNested') : tr('side'))}</h2>
+        <button class="icon-btn confirm" data-act="delete-thread" aria-label="${esc(tr('deleteSide'))}" title="${esc(tr('delete'))}">${ICONS.trash}</button>
+        <button class="icon-btn" data-act="close-panel" aria-label="${esc(tr('closePanel'))}" title="${esc(tr('closeEsc'))}">${ICONS.close}</button></header>
+      <div class="panel-scroll"><button class="quote" data-act="show-anchor" title="${esc(tr('showAnchor'))}"></button><div class="panel-thread"></div></div>`;
+    $('.quote', panel).textContent = thread.anchor.quote;
+    panel.append(sideComposer.el);
+  }
+  renderThread($('.panel-thread', panel), thread);
+  sideComposer.setBusy(isBusy(thread));
+  markActive();
+}
+
+function openThread(id) {
+  state.open = id;
+  if (state.session) store.set(`open:${state.session.id}`, id);
+  keepReadingPlace(() => { renderPanel(); });
+  renderMargin();
+}
+
+/** Opening the panel rewraps the lines; keep the paragraph being read where it is on screen. */
+function keepReadingPlace(change) {
+  const scroller = $('#scroll');
+  const top = scroller.getBoundingClientRect().top;
+  const el = [...document.querySelectorAll('#thread .blk, #thread .q')].find((b) => b.getBoundingClientRect().bottom > top + 40);
+  const before = el?.getBoundingClientRect().top;
+  change();
+  if (el) scroller.scrollTop += el.getBoundingClientRect().top - before;
+}
+
+function showAnchor(id) {
+  const mark = $(`mark[data-thread="${id}"]`);
+  mark?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+
+// ---------- Asking about a selection ----------
+const asker = $('#asker');
+asker.innerHTML = `<form><textarea rows="1" data-i18n-placeholder="askHere" data-i18n-label="askLabel"></textarea><button class="send" data-i18n-label="send">${ICONS.send}</button></form>
+  <div class="quick"><button data-i18n="quick1"></button><button data-i18n="quick2"></button><button data-i18n="quick3"></button><button class="model-btn"></button></div>`;
+const askInput = $('textarea', asker);
+
+function showAsker() {
+  const sel = getSelection();
+  if (!sel.rangeCount || sel.isCollapsed) return;
+  const range = sel.getRangeAt(0);
+  const elementOf = (n) => (n.nodeType === Node.ELEMENT_NODE ? n : n.parentElement);
+  const body = elementOf(range.startContainer)?.closest('.msg.assistant .body');
+  // A triple click can spill into the next element; keep to the answer it started in
+  if (!body) return;
+  const clipped = range.cloneRange();
+  if (!body.contains(range.endContainer)) clipped.setEnd(body, body.childNodes.length);
+  const offsets = rangeToOffsets(body, clipped);
+  if (!offsets) return;
+  const messageId = body.closest('.msg').dataset.id;
+  const parent = Object.values(state.session.threads).find((t) => t.messages.some((m) => m.id === messageId));
+  state.pending = { parent: parent.id, messageId, ...offsets };
+
+  asker.hidden = false;
+  refreshAskerModel();
+  askInput.value = '';
+  askInput.style.height = 'auto';
+  const r = clipped.getBoundingClientRect();
+  const w = asker.offsetWidth, h = asker.offsetHeight;
+  asker.style.left = `${Math.max(12, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 12))}px`;
+  const below = r.bottom + 10;
+  asker.style.top = `${below + h < innerHeight - 12 ? below : Math.max(12, r.top - h - 10)}px`;
+}
+function hideAsker() { asker.hidden = true; state.pending = null; CSS.highlights?.delete('pending'); }
+function refreshAskerModel() {
+  $('.model-btn', asker).innerHTML = `<span class="dot ${sideChoice().provider}"></span>${esc(modelLabel(sideChoice()))}${ICONS.down}`;
+}
+
+const askSide = attempt(async (text) => {
+  if (!state.pending || !text.trim()) return;
+  const pending = state.pending;
+  const { session, threadId } = await api('POST', `/sessions/${state.session.id}/threads`, { ...pending, text, ...sideChoice() });
+  hideAsker();
+  getSelection().removeAllRanges();
+  adopt(session);
+  openThread(threadId);
+  if (matchMedia('(hover: hover)').matches) sideComposer.input.focus({ preventScroll: true });
+});
+
+$('form', asker).addEventListener('submit', (e) => { e.preventDefault(); askSide(askInput.value); });
+askInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); askSide(askInput.value); } });
+askInput.addEventListener('input', () => { askInput.style.height = 'auto'; askInput.style.height = `${Math.min(askInput.scrollHeight, 160)}px`; });
+// Focusing the input drops the browser selection; keep the passage painted
+askInput.addEventListener('focus', () => {
+  const sel = getSelection();
+  if (window.Highlight && sel.rangeCount && !sel.isCollapsed) CSS.highlights.set('pending', new Highlight(sel.getRangeAt(0).cloneRange()));
+});
+$('.quick', asker).addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.classList.contains('model-btn')) {
+    e.stopPropagation();
+    modelMenu(b, sideChoice(), (c) => { setSideChoice(c); refreshAskerModel(); });
+  } else askSide(b.textContent);
+});
+
+document.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest('.menu, .model-btn')) closeMenu();
+  if (!e.target.closest('#asker, .menu')) hideAsker();
+});
+document.addEventListener('pointerup', (e) => { if (!e.target.closest?.('#asker, .menu')) setTimeout(showAsker); });
+document.addEventListener('keyup', (e) => { if (e.shiftKey && e.key.startsWith('Arrow') && !e.target.matches('textarea, input')) showAsker(); });
+// With text selected, typing goes straight into the question
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if ($('.menu')) closeMenu();
+    else if (!asker.hidden) hideAsker();
+    else if (state.open) openThread(null);
+    return;
+  }
+  if (!asker.hidden && !e.target.closest('textarea, input, .menu') && e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) askInput.focus();
+});
+
+// ---------- Chat list ----------
+function renderSessions() {
+  const q = $('#filter').value.trim().toLocaleLowerCase(lang);
+  const list = state.sessions.filter((s) => s.title.toLocaleLowerCase(lang).includes(q));
+  const day = new Date().setHours(0, 0, 0, 0);
+  const group = (t) => (t >= day ? tr('today') : t >= day - 864e5 ? tr('yesterday') : t >= day - 6 * 864e5 ? tr('thisWeek') : tr('older'));
+  let last = '';
+  $('#sessions').innerHTML = list.map((s) => {
+    const g = group(s.updatedAt);
+    const head = g === last ? '' : `<h3>${g}</h3>`;
+    last = g;
+    return `${head}<div class="session${s.id === state.session?.id ? ' on' : ''}"><a href="#${s.id}"${s.id === state.session?.id ? ' aria-current="page"' : ''}>
+      <span>${esc(s.title)}</span>${s.sideCount ? `<small title="${esc(tr('sideCount', { n: s.sideCount }))}">${s.sideCount}</small>` : ''}</a>
+      <button class="icon-btn confirm" data-act="delete-session" data-id="${s.id}" aria-label="${esc(tr('deleteChat', { title: s.title }))}">${ICONS.trash}</button></div>`;
+  }).join('') || `<p class="none">${esc(q ? tr('noMatch') : tr('noChats'))}</p>`;
+}
+
+function renderAccounts() {
+  $('#accounts').innerHTML = Object.entries(PROVIDER).map(([id, name]) => {
+    const p = state.providers?.[id];
+    return `<span class="account${p && !p.ready ? ' off' : ''}" title="${esc(p?.ready ? tr('connected') : problem(id))}"><span class="dot ${p?.ready ? id : ''}"></span>${name}</span>`;
+  }).join('');
+}
+
+// ---------- State ----------
+function adopt(session) {
+  state.session = session;
+  renderMain();
+  renderPanel();
+  renderSessions();
+}
+
+const loadSession = attempt(async (id) => {
+  hideAsker();
+  if (!id) {
+    Object.assign(state, { session: null, open: null });
+    renderMain(); renderPanel(); renderSessions();
+    if (matchMedia('(hover: hover)').matches) mainComposer.input.focus();
+    return;
+  }
+  let session;
+  try { session = await api('GET', `/sessions/${id}`); } catch (err) { history.replaceState(null, '', '/'); loadSession(null); throw err; }
+  if (location.hash.slice(1) !== id) return;
+  const fresh = state.session?.id !== id;
+  if (fresh) {
+    $('#thread').innerHTML = '';
+    state.open = store.get(`open:${id}`, null);
+    state.sideChoice = null;
+    state.choice = normalizeChoice({ provider: session.provider, model: session.model });
+    refreshComposers();
+  }
+  store.set('last', id);
+  adopt(session);
+  document.body.classList.remove('drawer');
+  if (fresh) {
+    await document.fonts.ready;
+    $('#scroll').scrollTop = store.get(`scroll:${id}`, 0);
+    renderMargin();
+  }
+});
+
+const refreshSessions = attempt(async () => { state.sessions = await api('GET', '/sessions'); renderSessions(); });
+
+let frame = 0;
+const dirty = new Set();
+function scheduleAnswer(messageId) {
+  dirty.add(messageId);
+  frame ||= requestAnimationFrame(() => {
+    frame = 0;
+    for (const id of dirty) {
+      const el = $(`.msg[data-id="${id}"]`);
+      const thread = Object.values(state.session?.threads ?? {}).find((t) => t.messages.some((m) => m.id === id));
+      if (el && thread) renderAnswer(el, thread.messages.find((m) => m.id === id), thread.messages.at(-1).id === id);
+    }
+    dirty.clear();
+    renderMargin();
+  });
+}
+
+function connect() {
+  const events = new EventSource('/api/events');
+  let opened = false;
+  events.onopen = () => {
+    // After a reconnect, fetch whatever was missed
+    if (opened) { refreshSessions(); if (state.session) loadSession(state.session.id); }
+    opened = true;
+  };
+  events.onmessage = ({ data }) => {
+    const e = JSON.parse(data);
+    if (e.type === 'sessions') return refreshSessions();
+    if (e.sessionId !== state.session?.id) return;
+    const thread = state.session.threads[e.threadId];
+    const i = thread?.messages.findIndex((m) => m.id === e.messageId) ?? -1;
+    if (i < 0) return;
+    const m = thread.messages[i];
+    if (e.type === 'delta') {
+      if (e.at > m.text.length) return loadSession(state.session.id);
+      if (e.at < m.text.length) return; // already included in what we fetched
+      m.text += e.text;
+      return scheduleAnswer(m.id);
+    }
+    thread.messages[i] = e.message;
+    renderMain();
+    renderPanel();
+  };
+}
+
+// ---------- Actions ----------
+function confirmed(button) {
+  if (button.classList.contains('sure')) return true;
+  button.classList.add('sure');
+  button.textContent = tr('delete');
+  setTimeout(() => { if (button.isConnected) { button.classList.remove('sure'); button.innerHTML = ICONS.trash; } }, 3000);
+  return false;
+}
+
+const findMessage = (el) => {
+  const id = el.closest('.msg').dataset.id;
+  return Object.values(state.session.threads).flatMap((t) => t.messages).find((m) => m.id === id);
+};
+
+const actions = {
+  new() { history.pushState(null, '', '/'); loadSession(null); document.body.classList.remove('drawer'); },
+  sidebar() {
+    if (innerWidth <= 860) return document.body.classList.toggle('drawer');
+    keepReadingPlace(() => document.body.classList.toggle('no-sidebar'));
+    store.set('noSidebar', document.body.classList.contains('no-sidebar'));
+    renderMargin();
+  },
+  theme() {
+    const root = document.documentElement;
+    root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    localStorage.theme = root.dataset.theme;
+    updateWidgetTheme();
+  },
+  language() { setLang(lang === 'tr' ? 'en' : 'tr'); relabel(); },
+  notes() { openThread(state.open === 'list' ? null : 'list'); },
+  'close-panel'() { openThread(null); },
+  'panel-back'() { const { parent } = state.session.threads[state.open]; openThread(parent === 'main' ? 'list' : parent); },
+  'show-anchor'() {
+    const id = state.open, { parent } = state.session.threads[id];
+    if (parent !== 'main') openThread(parent);
+    showAnchor(id);
+  },
+  async 'delete-thread'(b) {
+    if (!confirmed(b)) return;
+    const { parent } = state.session.threads[state.open];
+    const session = await api('DELETE', `/sessions/${state.session.id}/threads/${state.open}`);
+    openThread(parent === 'main' ? null : parent);
+    adopt(session);
+  },
+  async 'delete-session'(b) {
+    if (!confirmed(b)) return;
+    const { id } = b.dataset;
+    await api('DELETE', `/sessions/${id}`);
+    localStorage.removeItem(`scroll:${id}`);
+    localStorage.removeItem(`open:${id}`);
+    if (state.session?.id === id) actions.new();
+  },
+  async retry(b) { adopt(await api('POST', `/sessions/${state.session.id}/messages/${findMessage(b).id}/retry`)); },
+  async copy(b) { await navigator.clipboard.writeText(findMessage(b).text); flash(b); },
+  async 'copy-code'(b) { await navigator.clipboard.writeText($('code', b.closest('.code')).textContent.trimEnd()); b.textContent = tr('copied'); setTimeout(() => { b.textContent = tr('copy'); }, 1500); },
+};
+function flash(b) { b.innerHTML = ICONS.check; setTimeout(() => { b.innerHTML = ICONS.copy; }, 1500); }
+
+document.addEventListener('click', attempt(async (e) => {
+  const b = e.target.closest('[data-act]');
+  if (b) return actions[b.dataset.act]?.(b);
+  const note = e.target.closest('.note, .list-note, mark[data-thread]');
+  if (!note || !getSelection().isCollapsed) return;
+  openThread(note.dataset.thread);
+  if (note.matches('.list-note')) showAnchor(note.dataset.thread);
+}));
+
+$('#filter').addEventListener('input', renderSessions);
+$('#title').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') e.target.blur();
+  if (e.key === 'Escape') { e.target.value = state.session.title; e.target.blur(); e.stopPropagation(); }
+});
+$('#title').addEventListener('blur', attempt(async (e) => {
+  const title = e.target.value.trim();
+  if (!state.session || !title || title === state.session.title) { e.target.value = state.session?.title ?? ''; return; }
+  state.session.title = (await api('PATCH', `/sessions/${state.session.id}`, { title })).title;
+  document.title = `${state.session.title} · ButWhy`;
+}));
+
+let scrollTimer;
+$('#scroll').addEventListener('scroll', () => {
+  if (asker.contains(document.activeElement) === false) hideAsker();
+  const id = state.session?.id;
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => { if (id && id === state.session?.id) store.set(`scroll:${id}`, $('#scroll').scrollTop); }, 200);
+}, { passive: true });
+new ResizeObserver(() => renderMargin()).observe($('#main'));
+
+const setPanelWidth = (w) => {
+  const width = Math.round(Math.max(340, Math.min(w, innerWidth * 0.6)));
+  document.documentElement.style.setProperty('--panel', `${width}px`);
+  store.set('panel', width);
+};
+setPanelWidth(store.get('panel', 460));
+const resizer = $('#resizer');
+resizer.addEventListener('pointerdown', (e) => {
+  resizer.setPointerCapture(e.pointerId);
+  const move = (ev) => setPanelWidth(innerWidth - ev.clientX);
+  resizer.addEventListener('pointermove', move);
+  resizer.addEventListener('lostpointercapture', () => resizer.removeEventListener('pointermove', move), { once: true });
+});
+resizer.addEventListener('keydown', (e) => {
+  const step = { ArrowLeft: 24, ArrowRight: -24 }[e.key];
+  if (step) { e.preventDefault(); setPanelWidth($('#panel').offsetWidth + step); }
+});
+
+addEventListener('hashchange', () => loadSession(location.hash.slice(1) || null));
+addEventListener('popstate', () => { if (!location.hash) loadSession(null); });
+document.body.classList.toggle('no-sidebar', store.get('noSidebar', false));
+
+/** Writes every label in the current language; also runs when the language changes. */
+function relabel() {
+  document.documentElement.lang = lang;
+  for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = tr(el.dataset.i18n);
+  for (const el of document.querySelectorAll('[data-i18n-label]')) { el.ariaLabel = tr(el.dataset.i18nLabel); if (el.matches('.icon-btn')) el.title = el.ariaLabel; }
+  for (const el of document.querySelectorAll('[data-i18n-placeholder]')) el.placeholder = tr(el.dataset.i18nPlaceholder);
+  for (const el of document.querySelectorAll('[data-act="copy-code"]')) el.textContent = tr('copy');
+  document.querySelectorAll('.foot').forEach((el) => { delete el._key; });
+  $('[data-act="language"]').textContent = lang === 'tr' ? 'EN' : 'TR';
+  delete $('#panel').dataset.view;
+  renderMain(); renderPanel(); renderSessions(); renderAccounts(); refreshComposers();
+}
+
+// ---------- Start ----------
+relabel();
+connect();
+await refreshSessions();
+const last = store.get('last', null);
+if (!location.hash && state.sessions.some((s) => s.id === last)) history.replaceState(null, '', `#${last}`);
+await loadSession(location.hash.slice(1) || null);
+state.providers = await api('GET', '/providers').catch((err) => { toast(err.message); return null; });
+state.choice = normalizeChoice(state.choice);
+renderAccounts();
+refreshComposers();

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ButWhy</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/vendor/hanken/wght.css">
+<link rel="stylesheet" href="/vendor/literata/opsz.css">
+<link rel="stylesheet" href="/vendor/literata/opsz-italic.css">
+<link rel="stylesheet" href="/vendor/mono/wght.css">
+<link rel="stylesheet" href="/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="/styles.css">
+<script src="/theme.js"></script>
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar" data-i18n-label="chats">
+    <div class="side-top">
+      <button class="brand" data-act="new" data-i18n-label="newChat">But<span class="brand-mark">Why</span></button>
+      <button class="icon-btn" data-act="sidebar" data-i18n-label="hideSidebar" data-icon="sidebar"></button>
+    </div>
+    <button class="new-btn" data-act="new"><i data-icon="plus"></i><span data-i18n="newChat"></span></button>
+    <label class="search"><i data-icon="search"></i><input id="filter" type="search" data-i18n-placeholder="search" data-i18n-label="search"></label>
+    <nav id="sessions"></nav>
+    <div class="side-foot">
+      <div id="accounts"></div>
+      <span class="prefs"><button class="icon-btn lang" data-act="language" data-i18n-label="language"></button><button class="icon-btn" data-act="theme" data-i18n-label="theme" data-icon="theme"></button></span>
+    </div>
+  </aside>
+  <main id="main">
+    <header id="topbar">
+      <button class="icon-btn" id="open-sidebar" data-act="sidebar" data-i18n-label="showSidebar" data-icon="sidebar"></button>
+      <input id="title" data-i18n-label="title" maxlength="120" spellcheck="false">
+      <button class="text-btn" id="notes-btn" data-act="notes"></button>
+    </header>
+    <div id="scroll" tabindex="-1"><div id="page"><div id="thread"></div><div id="margin" data-i18n-label="sides"></div></div></div>
+    <div id="main-composer"></div>
+  </main>
+  <div id="resizer" role="separator" aria-orientation="vertical" data-i18n-label="panelWidth" tabindex="0"></div>
+  <aside id="panel" data-i18n-label="side"></aside>
+</div>
+<div id="asker" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

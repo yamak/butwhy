@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>
+// Runs model-written HTML in a sandboxed page with no network and no access to the app.
+const HEAD = `<!doctype html><meta charset="utf-8"><style>
+:root { --bg: #ffffff; --surface: #f3f4f7; --ink: #17191f; --muted: #565b68; --line: #d9dce4; --accent: #2f5fd0; --accent-2: #d9714a; --highlight: #ffe14d; color-scheme: light; }
+:root[data-theme="dark"] { --bg: #14161b; --surface: #22262e; --ink: #e9ebf0; --muted: #a8aebb; --line: #363b46; --accent: #8caaff; --accent-2: #f0936f; --highlight: #d9bd2f; color-scheme: dark; }
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body { margin: 0; padding: 16px; color: var(--ink); background: var(--bg); font: 15px/1.5 system-ui, sans-serif; overflow-wrap: break-word; }
+button, select, input:not([type=range], [type=checkbox], [type=radio], [type=color]) { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+button { cursor: pointer; } button:hover { border-color: var(--muted); }
+input { accent-color: var(--accent); max-width: 100%; } canvas, svg { max-width: 100%; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style><script>
+addEventListener('message', (e) => {
+  if (e.source !== parent || !e.data.theme) return;
+  document.documentElement.dataset.theme = e.data.theme;
+  dispatchEvent(new Event('resize')); // canvas drawings usually redraw on resize
+});
+addEventListener('DOMContentLoaded', () => {
+  const report = () => parent.postMessage({ height: Math.ceil(document.body.getBoundingClientRect().height) }, '*');
+  new ResizeObserver(report).observe(document.body);
+  report();
+});
+<\/script>`;
+addEventListener('message', (e) => {
+  if (e.source !== parent || typeof e.data.html !== 'string') return;
+  const { html, theme } = e.data;
+  document.open();
+  document.write(HEAD);
+  document.documentElement.dataset.theme = theme;
+  document.write(html);
+  document.close();
+}, { once: true });
+parent.postMessage({ ready: true }, '*');
+</script>
