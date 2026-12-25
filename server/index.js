@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, extname, join, normalize, sep } from 'node:path';
@@ -8,6 +9,8 @@ import { HttpError } from './errors.js';
 import { SYSTEM_PROMPT } from './prompts.js';
 import { createClaude } from './providers/claude.js';
 import { createCodex } from './providers/codex.js';
+
+export const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version;
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -84,7 +87,7 @@ export async function start({ port, dataDir, providers }) {
   const chat = new Chat({ store, providers, emit });
 
   const routes = [
-    ['GET', /^\/api\/app$/, () => ({ name: 'butwhy' })],
+    ['GET', /^\/api\/app$/, () => ({ name: 'butwhy', version: VERSION })],
     ['GET', /^\/api\/sessions$/, () => store.list()],
     ['GET', /^\/api\/providers$/, async () => Object.fromEntries(
       await Promise.all(Object.values(providers).map(async (p) => [p.id, await p.status()])),

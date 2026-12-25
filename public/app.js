@@ -36,6 +36,15 @@ const state = {
   pending: null,       // the selection in the ask popup
 };
 
+/** Shows the running version, linked to its release notes. */
+async function showVersion() {
+  const { version } = await api('GET', '/app');
+  const link = $('#version');
+  link.textContent = `v${version}`;
+  link.href = `https://github.com/yamak/butwhy/releases/tag/v${version}`;
+  link.hidden = false;
+}
+
 async function api(method, path, body) {
   const res = await fetch(`/api${path}`, {
     method, headers: { 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
@@ -685,6 +694,7 @@ function relabel() {
 // ---------- Start ----------
 relabel();
 connect();
+attempt(showVersion)();
 await refreshSessions();
 const last = store.get('last', null);
 if (!location.hash && state.sessions.some((s) => s.id === last)) history.replaceState(null, '', `#${last}`);

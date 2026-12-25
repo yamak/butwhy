@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { start } from '../server/index.js';
+import { start, VERSION } from '../server/index.js';
 
 const HELP = `butwhy: ask side questions inside AI answers
 
@@ -32,7 +31,7 @@ try {
 
 if (args.help) { console.log(HELP); process.exit(); }
 if (args.version) {
-  console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version);
+  console.log(VERSION);
   process.exit();
 }
 

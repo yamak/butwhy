@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
@@ -34,6 +34,8 @@ test('serves the app and refuses other origins and paths', async (t) => {
   for (const path of ['/../package.json', '/vendor/marked/../../package.json', '/nope.js', '/api/sessions/nope']) {
     assert.equal((await request(port, path)).status, 404, path);
   }
+  const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.deepEqual(JSON.parse((await request(port, '/api/app')).text), { name: 'butwhy', version });
   const csp = async (path) => (await request(port, path)).headers['content-security-policy'];
   assert.match(await csp('/widget.html'), /^sandbox allow-scripts; default-src 'none'/);
   assert.doesNotMatch(await csp('/'), /script-src[^;]*unsafe-inline/);
