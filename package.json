@@ -1,6 +1,6 @@
 {
   "name": "@yyamak/butwhy",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Learn with Claude and ChatGPT: select any part of an answer and ask a side question without derailing the chat. Runs locally on your own Claude Code or Codex sign-in.",
   "keywords": [
     "claude",
