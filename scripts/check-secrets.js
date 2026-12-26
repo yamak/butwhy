@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Looks for keys and private files before they become public.
 //   node scripts/check-secrets.js            every tracked file
-//   node scripts/check-secrets.js --staged   what is about to be committed
+//   node scripts/check-secrets.js --staged   what is about to be committed, also for your own personal details
 //   node scripts/check-secrets.js --history  every version of every file git still has
 // A false alarm can be silenced by putting "not-a-secret" on the same line.
 import { execFileSync } from 'node:child_process';
+import { homedir } from 'node:os';
+import { basename } from 'node:path';
 
 const git = (...args) => execFileSync('git', args, { maxBuffer: 1 << 29, stdio: ['ignore', 'pipe', 'inherit'] });
 const list = (...args) => git(...args).toString().split('\0').filter(Boolean);
@@ -24,6 +26,22 @@ const RULES = {
   'password in a URL': /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@"'`$<>{}]+:[^\s/@"'`$<>{}]{3,}@/i,
   'hard-coded secret': /(api_?key|secret|token|passw(or)?d)["']?\s*[:=]\s*["'][^\s"'$<>{}]{16,}["']/i,
 };
+
+/** Your home folder, user name and Git email, read from this computer so they are never written down here. */
+function personalRules() {
+  const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const home = homedir(), user = basename(home);
+  let email = '';
+  try { email = execFileSync('git', ['config', 'user.email'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(); } catch { /* not set */ }
+  const rules = {};
+  if (home.length > 1) rules['your home folder'] = new RegExp(`${literal(home)}(?![\\w-])`);
+  if (user.length > 3 && !/^(root|user|users|admin|home|node|runner|test|ubuntu|guest|claude|codex)$/i.test(user)) rules['your user name'] = new RegExp(`(?<![\\w-])${literal(user)}(?![\\w-])`, 'i');
+  if (email && !email.endsWith('@users.noreply.github.com')) rules['your email'] = new RegExp(literal(email), 'i');
+  return rules;
+}
+// Files where the author's name belongs
+const SIGNED = /^(LICENSE|package\.json)$/;
+const personal = process.argv[2] === '--staged' ? personalRules() : {};
 
 function* sources(mode) {
   if (mode === '--staged') {
@@ -54,12 +72,13 @@ for (const [path, content, commit] of sources(process.argv[2])) {
   content.toString('latin1').split('\n').forEach((line, i) => {
     if (line.includes('not-a-secret')) return;
     // The value itself is never printed: it would end up in public CI logs
-    for (const [name, rule] of Object.entries(RULES)) if (rule.test(line)) found.push(`${where}:${i + 1}  ${name}`);
+    const rules = SIGNED.test(path) ? RULES : { ...RULES, ...personal };
+    for (const [name, rule] of Object.entries(rules)) if (rule.test(line)) found.push(`${where}:${i + 1}  ${name}`);
   });
 }
 
 if (found.length) {
-  console.error(`Possible secrets found:\n  ${found.join('\n  ')}\n\nRemove them. If one is a false alarm, add "not-a-secret" to that line.`);
+  console.error(`Possible secrets or personal details found:\n  ${found.join('\n  ')}\n\nRemove them. If one is a false alarm, add "not-a-secret" to that line.`);
   process.exit(1);
 }
 console.log(`No secrets found (${count} files checked).`);

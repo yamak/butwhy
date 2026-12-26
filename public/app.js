@@ -19,6 +19,9 @@ const ICONS = {
   retry: svg('<path d="M15.5 10a5.5 5.5 0 1 1-1.7-4M14.5 3v3.3h-3.3"/>'),
   down: svg('<path d="m6.5 8.5 3.5 3.5 3.5-3.5"/>'),
   check: svg('<path d="m5 10.5 3.3 3.3L15 6.7"/>'),
+  folder: svg('<path d="M3 6.2A1.7 1.7 0 0 1 4.7 4.5h3l1.8 2h5.8A1.7 1.7 0 0 1 17 8.2v5.6a1.7 1.7 0 0 1-1.7 1.7H4.7A1.7 1.7 0 0 1 3 13.8Z"/>'),
+  web: svg('<circle cx="10" cy="10" r="6.5"/><path d="M3.5 10h13M10 3.5c4 4 4 9 0 13M10 3.5c-4 4-4 9 0 13"/>'),
+  terminal: svg('<rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="m6.5 8 2.3 2-2.3 2M10.5 12.5h3"/>'),
   back: svg('<path d="M11.5 5 6.5 10l5 5"/>'),
 };
 document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = ICONS[el.dataset.icon]; });
@@ -33,6 +36,10 @@ const state = {
   open: null,          // id of the open side thread, 'list' or null
   choice: store.get('choice', { provider: 'claude', model: '' }),
   sideChoice: null,    // null: same model as the main thread
+  folder: null,        // attached folder of a chat that has not started yet
+  terminal: 'off',     // the same for running commands
+  web: false,          // web search in a chat that has not started yet
+  folderHint: null,    // { path, count }: older chats found for a folder that was just attached
   pending: null,       // the selection in the ask popup
 };
 
@@ -106,10 +113,7 @@ function modelMenu(button, current, onPick) {
     return `<div class="menu-head">${name}</div>${items}`;
   }).join('');
   document.body.append(menu);
-  const r = button.getBoundingClientRect();
-  const h = menu.offsetHeight;
-  menu.style.left = `${Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8))}px`;
-  menu.style.top = `${r.top - h - 6 > 8 ? r.top - h - 6 : Math.min(r.bottom + 6, innerHeight - h - 8)}px`;
+  placeMenu(menu, button);
   menu.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -126,13 +130,145 @@ function modelMenu(button, current, onPick) {
 }
 const closeMenu = () => $('.menu')?.remove();
 
+function placeMenu(menu, button) {
+  const r = button.getBoundingClientRect();
+  const h = menu.offsetHeight;
+  menu.style.left = `${Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, r.top - h - 6 > 8 ? r.top - h - 6 : Math.min(r.bottom + 6, innerHeight - h - 8))}px`;
+}
+
+// ---------- Web search ----------
+const webOn = () => !!(state.session ? state.session.web : state.web);
+const setWeb = attempt(async (on) => {
+  const { session } = state;
+  if (session) {
+    const updated = await api('PATCH', `/sessions/${session.id}`, { web: on });
+    if (state.session?.id === session.id) adopt(updated);
+  } else state.web = on;
+  refreshComposers();
+});
+
+// ---------- Running commands ----------
+const terminalMode = () => (state.session ? state.session.terminal : state.terminal) ?? 'off';
+const setTerminal = attempt(async (mode) => {
+  const { session } = state;
+  if (session) {
+    const updated = await api('PATCH', `/sessions/${session.id}`, { terminal: mode });
+    if (state.session?.id === session.id) adopt(updated);
+  } else state.terminal = mode;
+  refreshComposers();
+});
+
+function terminalMenu(button) {
+  closeMenu();
+  const menu = document.createElement('div');
+  menu.className = 'menu terminal-menu';
+  menu.setAttribute('role', 'menu');
+  const current = terminalMode();
+  const item = (mode, name, hint) => `<button role="menuitemradio" aria-checked="${mode === current}" data-mode="${mode}"><span>${esc(name)}<small>${esc(hint)}</small></span>${mode === current ? ICONS.check : ''}</button>`;
+  menu.innerHTML = item('off', tr('terminalOff'), tr('terminalOffHint')) + item('ask', tr('terminalAsk'), tr('terminalAskHint')) + item('auto', tr('terminalAuto'), tr('terminalAutoHint'));
+  document.body.append(menu);
+  placeMenu(menu, button);
+  menu.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b) { closeMenu(); setTerminal(b.dataset.mode); button.focus(); }
+  });
+  $('[aria-checked="true"]', menu).focus();
+}
+
+/** The command waiting for permission stays above the question box, whichever thread it belongs to. */
+function renderApproval() {
+  const el = $('#approval');
+  const waiting = Object.values(state.session?.threads ?? {}).flatMap((t) => t.messages).flatMap((m) => m.commands ?? []).find((c) => c.status === 'waiting');
+  el.hidden = !waiting;
+  if (el.dataset.id === (waiting?.id ?? '')) return;
+  el.dataset.id = waiting?.id ?? '';
+  el.innerHTML = waiting ? `<p><strong>${esc(tr('approve'))}</strong> ${esc(waiting.reason)}</p><pre>${esc(waiting.command)}</pre>
+    <div><button data-act="decline-command">${esc(tr('decline'))}</button><button class="allow" data-act="allow-command">${esc(tr('allow'))}</button></div>` : '';
+}
+const decide = (allow) => async () => {
+  const { id } = $('#approval').dataset;
+  if (id) await api('POST', `/sessions/${state.session.id}/commands/${id}`, { allow });
+};
+
+function commandsHtml(commands) {
+  const label = (c) => (c.status === 'done' ? (c.exitCode === 0 ? '' : tr('exitCode', { n: c.exitCode ?? '?' })) : tr(`command_${c.status}`));
+  return commands.filter((c) => c.status !== 'waiting').map((c) => `<details class="command ${c.status === 'done' && c.exitCode === 0 ? 'ok' : c.status}"><summary><code>${esc(c.command.split('\n')[0])}</code> <span>${esc(label(c))}</span></summary><pre>${esc(`$ ${c.command}\n${c.output}`)}</pre></details>`).join('');
+}
+
+// ---------- Attached folder ----------
+const currentFolder = () => (state.session ? state.session.folder ?? null : state.folder);
+const inFolder = (item, path) => item.folder === path || !!item.folder?.startsWith(`${path}/`);
+const baseName = (path) => path.split('/').filter(Boolean).at(-1) ?? path;
+
+const setFolder = attempt(async (path) => {
+  const { session } = state;
+  if (session) {
+    const updated = await api('PATCH', `/sessions/${session.id}`, { folder: path });
+    if (state.session?.id === session.id) adopt(updated);
+  } else Object.assign(state, { folder: path, terminal: path === state.folder ? state.terminal : 'off' });
+  closeMenu();
+  state.folderHint = null;
+  refreshComposers();
+  const attached = currentFolder();
+  if (!path || !attached) return;
+  const items = await api('GET', '/imports').catch(() => []); // only a suggestion
+  const count = items.filter((i) => !i.imported && inFolder(i, attached)).length;
+  if (count && currentFolder() === attached) state.folderHint = { path: attached, count };
+  renderFolderHint();
+});
+
+function renderFolderHint() {
+  const el = $('#folder-hint'), hint = state.folderHint;
+  el.hidden = !hint || hint.path !== currentFolder();
+  if (el.hidden) return;
+  el.innerHTML = `<span>${esc(tr('folderChats', { n: hint.count }))}</span><button data-act="folder-imports">${esc(tr('folderChatsShow'))}</button>
+    <button class="icon-btn" data-act="close-hint" aria-label="${esc(tr('close'))}">${ICONS.close}</button>`;
+}
+
+/** Browsers don't reveal where a chosen folder is, so the server lists them. */
+const folderMenu = attempt(async (button, path = currentFolder()) => {
+  const open = await api('GET', `/folders?path=${encodeURIComponent(path ?? '')}`).catch((err) => {
+    if (!path) throw err;
+    toast(err.message);
+    return api('GET', '/folders?path=');
+  });
+  const attached = currentFolder();
+  const recent = [...new Set(state.sessions.map((s) => s.folder).filter(Boolean))].filter((f) => f !== attached).slice(0, 4);
+  closeMenu();
+  const menu = document.createElement('div');
+  menu.className = 'menu folder-menu';
+  menu.setAttribute('role', 'dialog');
+  menu.setAttribute('aria-label', tr('attachFolder'));
+  const row = (kind, value, label) => `<button data-${kind}="${esc(value)}" title="${esc(value)}">${ICONS.folder}<span>${esc(label)}</span></button>`;
+  const join = (name) => `${open.path === '/' ? '' : open.path}/${name}`;
+  menu.innerHTML = `<p>${esc(tr('folderHint'))}</p>
+    ${attached ? `<div class="attached"><span title="${esc(attached)}">${esc(attached)}</span><button data-detach>${esc(tr('detach'))}</button></div>` : ''}
+    ${recent.length ? `<div class="menu-head">${esc(tr('recentFolders'))}</div>${recent.map((f) => row('attach', f, baseName(f))).join('')}` : ''}
+    <div class="menu-head">${esc(tr('browse'))}</div>
+    <form><input value="${esc(open.path)}" aria-label="${esc(tr('folderPath'))}" spellcheck="false"></form>
+    <div class="folders">${open.parent ? row('go', open.parent, '..') : ''}${open.folders.map((name) => row('go', join(name), name)).join('')}</div>
+    ${open.path === attached ? '' : `<button class="attach" data-attach="${esc(open.path)}" ${open.attachable ? '' : 'disabled'}>${esc(open.attachable ? tr('attachThis', { name: baseName(open.path) }) : tr('tooBroad'))}</button>`}`;
+  document.body.append(menu);
+  placeMenu(menu, button);
+  menu.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.go) folderMenu(button, b.dataset.go);
+    else setFolder(b.dataset.attach ?? null);
+  });
+  $('form', menu).addEventListener('submit', (e) => { e.preventDefault(); folderMenu(button, $('input', menu).value); });
+  $('input', menu).focus();
+  $('input', menu).scrollLeft = 1e5; // the end of a long path says the most
+});
+
 // ---------- Composer ----------
-function createComposer({ placeholder, choice, setChoice, onSend, onStop }) {
+function createComposer({ placeholder, choice, setChoice, onSend, onStop, withTools }) {
   const el = document.createElement('form');
   el.className = 'composer';
   el.innerHTML = `<textarea rows="1"></textarea>
-    <div class="composer-bar"><button type="button" class="model-btn"></button><button class="send"></button></div>`;
-  const input = $('textarea', el), model = $('.model-btn', el), send = $('.send', el);
+    <div class="composer-bar"><div class="composer-options"><button type="button" class="model-btn pick-model"></button>${withTools ? '<button type="button" class="model-btn pick-folder"></button><button type="button" class="model-btn pick-web"></button><button type="button" class="model-btn pick-terminal"></button>' : ''}</div><button class="send"></button></div>`;
+  const input = $('textarea', el), model = $('.pick-model', el), folder = $('.pick-folder', el), web = $('.pick-web', el), terminal = $('.pick-terminal', el), send = $('.send', el);
   let busy = false;
   const fit = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 260)}px`; };
   const refresh = () => {
@@ -140,6 +276,24 @@ function createComposer({ placeholder, choice, setChoice, onSend, onStop }) {
     input.setAttribute('aria-label', placeholder());
     model.innerHTML = `<span class="dot ${choice().provider}"></span>${esc(modelLabel(choice()))}${ICONS.down}`;
     model.setAttribute('aria-label', tr('model', { name: modelLabel(choice()) }));
+    if (folder) {
+      const path = currentFolder();
+      folder.innerHTML = `${ICONS.folder}<span>${esc(path ? baseName(path) : tr('attachFolder'))}</span>`;
+      folder.classList.toggle('on', !!path);
+      folder.title = path ?? tr('folderHint');
+      folder.setAttribute('aria-label', path ? tr('folderIs', { path }) : tr('attachFolder'));
+    }
+    if (web) {
+      web.innerHTML = `${ICONS.web}<span>${esc(tr('web'))}</span>`;
+      web.classList.toggle('on', webOn());
+      web.setAttribute('aria-pressed', webOn());
+      web.title = tr('webHint');
+      const mode = terminalMode();
+      terminal.hidden = !currentFolder();
+      terminal.innerHTML = `${ICONS.terminal}<span>${esc(tr(mode === 'off' ? 'terminal' : mode === 'ask' ? 'terminalAsks' : 'terminalAuto'))}</span>`;
+      terminal.classList.toggle('on', mode !== 'off');
+      terminal.classList.toggle('auto', mode === 'auto');
+    }
     send.innerHTML = busy ? ICONS.stop : ICONS.send;
     send.setAttribute('aria-label', busy ? tr('stop') : tr('send'));
     send.disabled = !busy && !input.value.trim();
@@ -160,6 +314,9 @@ function createComposer({ placeholder, choice, setChoice, onSend, onStop }) {
   });
   el.addEventListener('submit', (e) => { e.preventDefault(); if (busy) onStop(); else submit(); });
   model.addEventListener('click', (e) => { e.stopPropagation(); modelMenu(model, choice(), (c) => { setChoice(c); refresh(); }); });
+  terminal?.addEventListener('click', (e) => { e.stopPropagation(); if ($('.terminal-menu')) closeMenu(); else terminalMenu(terminal); });
+  web?.addEventListener('click', () => setWeb(!webOn()));
+  folder?.addEventListener('click', (e) => { e.stopPropagation(); if ($('.folder-menu')) closeMenu(); else folderMenu(folder); });
   refresh();
   return { el, input, refresh, setBusy(b) { busy = b; refresh(); } };
 }
@@ -168,16 +325,18 @@ const setMainChoice = (c) => { state.choice = c; store.set('choice', c); refresh
 const setSideChoice = (c) => { state.sideChoice = c; refreshComposers(); };
 
 const mainComposer = createComposer({
-  placeholder: () => (state.session ? tr('continueMain') : tr('ask')), choice: () => state.choice, setChoice: setMainChoice,
+  placeholder: () => (state.session ? tr('continueMain') : tr('ask')), choice: () => state.choice, setChoice: setMainChoice, withTools: true,
   onStop: () => stopThread('main'),
   onSend: async (text) => {
     if (!state.session) {
-      const session = await api('POST', '/sessions', { text, ...state.choice });
+      const session = await api('POST', '/sessions', { text, folder: state.folder, web: state.web, terminal: state.terminal, ...state.choice });
       adopt(session);
       location.hash = session.id;
     } else {
       adopt(await api('POST', `/sessions/${state.session.id}/threads/main/messages`, { text, ...state.choice }));
     }
+    state.folderHint = null;
+    renderFolderHint();
     scrollToLastQuestion($('#scroll'), $('#thread'));
   },
 });
@@ -191,7 +350,7 @@ const sideComposer = createComposer({
     scrollToLastQuestion($('.panel-scroll'), $('.panel-scroll'));
   },
 });
-function refreshComposers() { mainComposer.refresh(); sideComposer.refresh(); }
+function refreshComposers() { mainComposer.refresh(); sideComposer.refresh(); renderFolderHint(); }
 
 const stopThread = attempt(async (threadId) => {
   const m = state.session?.threads[threadId]?.messages.at(-1);
@@ -224,7 +383,9 @@ function renderAnswer(el, m, isLast) {
   const body = $('.body', el);
   const anchors = threadsOn(m.id).map((t) => ({ id: t.id, color: t.color, ...t.anchor }));
   removeMarks(body, new Set(anchors.map((a) => a.id)));
+  const { id: sessionId } = state.session;
   renderMarkdown(body, m.text, {
+    imageUrl: (href) => folderImage(sessionId, m, href),
     streaming: m.status === 'streaming',
     onBlock: (block) => anchors.forEach((a) => applyMark(body, a, block)),
   });
@@ -232,18 +393,51 @@ function renderAnswer(el, m, isLast) {
   el.classList.toggle('streaming', m.status === 'streaming');
 
   const foot = $('.foot', el);
-  const key = [m.status, isLast, m.modelName, m.error, !!m.text, anchors.length].join('|');
+  const key = [m.status, isLast, m.modelName, m.error, !!m.text, anchors.length, JSON.stringify([m.files, m.searches, m.commands])].join('|');
   if (foot._key === key) return;
   foot._key = key;
+  const files = commandsHtml(m.commands ?? []) + filesHtml(m.files ?? [], m.searches ?? []);
   if (m.status === 'streaming') {
-    foot.innerHTML = m.text ? '' : `<span class="thinking">${esc(tr('thinking', { name: PROVIDER[m.provider] }))}</span>`;
+    foot.innerHTML = files + (m.text ? '' : `<span class="thinking">${esc(tr('thinking', { name: PROVIDER[m.provider] }))}</span>`);
     return;
   }
   const note = m.status === 'error' ? `<p class="error">${esc(tr('failed', { error: m.error }))}</p>`
     : m.status === 'stopped' ? `<p class="stopped">${esc(tr('stopped'))}</p>` : '';
-  foot.innerHTML = `${note}<div class="tools"><span class="by"><span class="dot ${m.provider}"></span>${esc(m.modelName ?? PROVIDER[m.provider])}</span>
+  foot.innerHTML = `${note}${files}<div class="tools"><span class="by"><span class="dot ${m.provider}"></span>${esc(m.modelName ?? PROVIDER[m.provider])}</span>
     ${m.text ? `<button class="icon-btn" data-act="copy" aria-label="${esc(tr('copyAnswer'))}" title="${esc(tr('copy'))}">${ICONS.copy}</button>` : ''}
     ${isLast && !anchors.length ? `<button class="icon-btn" data-act="retry" aria-label="${esc(tr('retry'))}" title="${esc(tr('retry'))}">${ICONS.retry}</button>` : ''}</div>`;
+}
+
+/** The address of an image in the attached folder; null when it is somewhere else. */
+function folderImage(sessionId, m, href) {
+  let path = href.replace(/^file:\/\//, '');
+  if (!m.folder || /^([a-z][\w+.-]*:|\/\/)/i.test(path)) return null;
+  try { path = decodeURIComponent(path); } catch { /* a plain % in the name */ }
+  return `/api/sessions/${sessionId}/messages/${m.id}/image?path=${encodeURIComponent(path)}`;
+}
+// These events don't bubble, so they are caught on the way down
+$('#app').addEventListener('load', (e) => { if (e.target.closest?.('.figure')) renderMargin(); }, true);
+$('#app').addEventListener('error', (e) => {
+  const figure = e.target.closest?.('.figure');
+  if (!figure) return;
+  const note = document.createElement('span');
+  note.className = 'no-image';
+  note.dataset.skip = ''; // not part of the answer's text
+  note.textContent = tr('noImage', { path: figure.dataset.path });
+  figure.replaceWith(note);
+}, true);
+
+/** Which files the answer read or changed, and what it searched for. */
+function filesHtml(files, searches) {
+  const names = (list) => list.map((f) => `<code>${esc(f.path)}</code>`).join(' ');
+  const line = (action, label) => {
+    const list = files.filter((f) => f.action === action);
+    return list.length ? `<p class="files">${esc(label)} ${names(list)}</p>` : '';
+  };
+  const read = files.filter((f) => f.action === 'read');
+  return line('create', tr('created')) + line('edit', tr('changed'))
+    + (read.length ? `<details class="files"><summary>${esc(tr('filesRead', { n: read.length }))}</summary>${names(read)}</details>` : '')
+    + (searches.length ? `<details class="files"><summary>${esc(tr('searched', { n: searches.length }))}</summary>${searches.map((q) => `<code>${esc(q)}</code>`).join(' ')}</details>` : '');
 }
 
 /** Moves the new question to the top. The page then stays still while the answer streams below. */
@@ -257,6 +451,7 @@ function scrollToLastQuestion(scroller, container) {
 // ---------- Main view ----------
 function renderMain() {
   const { session } = state;
+  renderApproval();
   document.body.classList.toggle('empty', !session);
   document.title = session ? `${session.title} · ButWhy` : 'ButWhy';
   if (document.activeElement !== $('#title')) $('#title').value = session?.title ?? '';
@@ -453,6 +648,7 @@ document.addEventListener('keyup', (e) => { if (e.shiftKey && e.key.startsWith('
 // With text selected, typing goes straight into the question
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if ($('#imports').open) return; // the browser closes it
     if ($('.menu')) closeMenu();
     else if (!asker.hidden) hideAsker();
     else if (state.open) openThread(null);
@@ -485,6 +681,32 @@ function renderAccounts() {
   }).join('');
 }
 
+// ---------- Bringing chats over from Claude Code and Codex ----------
+/** With a folder, the list starts with the chats from there. */
+async function showImports(folder = '') {
+  const dialog = $('#imports');
+  dialog.innerHTML = `<header><h2>${esc(tr('importTitle'))}</h2><button class="icon-btn" data-act="close-imports" aria-label="${esc(tr('close'))}">${ICONS.close}</button></header>
+    <p>${esc(tr('importHint'))}</p>
+    <label class="search">${ICONS.search}<input type="search" placeholder="${esc(tr('importSearch'))}" aria-label="${esc(tr('importSearch'))}"></label>
+    <div class="import-list"><p class="none">${esc(tr('importLoading'))}</p></div>`;
+  $('input', dialog).value = folder;
+  dialog.showModal();
+  let items;
+  try { items = await api('GET', '/imports'); } catch (err) { dialog.close(); throw err; }
+  const input = $('input', dialog);
+  const draw = () => {
+    const q = input.value.trim().toLocaleLowerCase(lang);
+    const date = new Intl.DateTimeFormat(lang, { dateStyle: 'medium' });
+    $('.import-list', dialog).innerHTML = items
+      .filter((i) => (folder && input.value === folder ? inFolder(i, folder) : `${i.title} ${i.folder ?? ''} ${PROVIDER[i.provider]}`.toLocaleLowerCase(lang).includes(q)))
+      .map((i) => `<button data-act="import" data-id="${i.id}"><span class="dot ${i.provider}"></span><span class="import-title">${esc(i.title)}</span>
+        <small title="${esc(i.folder ?? '')}">${esc([i.folder && baseName(i.folder), date.format(i.updatedAt), i.imported && tr('importDone')].filter(Boolean).join(' · '))}</small></button>`)
+      .join('') || `<p class="none">${esc(items.length ? tr('noMatch') : tr('importNone'))}</p>`;
+  };
+  input.addEventListener('input', draw);
+  draw();
+}
+
 // ---------- State ----------
 function adopt(session) {
   state.session = session;
@@ -496,7 +718,8 @@ function adopt(session) {
 const loadSession = attempt(async (id) => {
   hideAsker();
   if (!id) {
-    Object.assign(state, { session: null, open: null });
+    Object.assign(state, { session: null, open: null, folder: null, web: false, terminal: 'off', folderHint: null });
+    refreshComposers();
     renderMain(); renderPanel(); renderSessions();
     if (matchMedia('(hover: hover)').matches) mainComposer.input.focus();
     return;
@@ -509,11 +732,12 @@ const loadSession = attempt(async (id) => {
     $('#thread').innerHTML = '';
     state.open = store.get(`open:${id}`, null);
     state.sideChoice = null;
+    state.folderHint = null;
     state.choice = normalizeChoice({ provider: session.provider, model: session.model });
-    refreshComposers();
   }
   store.set('last', id);
   adopt(session);
+  if (fresh) refreshComposers();
   document.body.classList.remove('drawer');
   if (fresh) {
     await document.fonts.ready;
@@ -551,7 +775,10 @@ function connect() {
   events.onmessage = ({ data }) => {
     const e = JSON.parse(data);
     if (e.type === 'sessions') return refreshSessions();
-    if (e.sessionId !== state.session?.id) return;
+    if (e.sessionId !== state.session?.id) {
+      if (e.commands?.at(-1)?.status === 'waiting') toast(tr('approveElsewhere', { title: state.sessions.find((s) => s.id === e.sessionId)?.title ?? '' }));
+      return;
+    }
     const thread = state.session.threads[e.threadId];
     const i = thread?.messages.findIndex((m) => m.id === e.messageId) ?? -1;
     if (i < 0) return;
@@ -562,6 +789,7 @@ function connect() {
       m.text += e.text;
       return scheduleAnswer(m.id);
     }
+    if (e.type === 'activity') { Object.assign(m, { files: e.files, searches: e.searches, commands: e.commands }); renderApproval(); return scheduleAnswer(m.id); }
     thread.messages[i] = e.message;
     renderMain();
     renderPanel();
@@ -597,6 +825,22 @@ const actions = {
     updateWidgetTheme();
   },
   language() { setLang(lang === 'tr' ? 'en' : 'tr'); relabel(); },
+  'allow-command': decide(true),
+  'decline-command': decide(false),
+  imports: () => showImports(),
+  'folder-imports': () => showImports(state.folderHint.path),
+  'close-hint'() { state.folderHint = null; renderFolderHint(); },
+  'close-imports'() { $('#imports').close(); },
+  async import(b) {
+    const list = b.closest('.import-list');
+    if (list.inert) return;
+    list.inert = true;
+    try {
+      const { id } = await api('POST', '/imports', { id: b.dataset.id });
+      $('#imports').close();
+      location.hash = id;
+    } finally { list.inert = false; }
+  },
   notes() { openThread(state.open === 'list' ? null : 'list'); },
   'close-panel'() { openThread(null); },
   'panel-back'() { const { parent } = state.session.threads[state.open]; openThread(parent === 'main' ? 'list' : parent); },

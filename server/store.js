@@ -18,6 +18,7 @@ export class Store {
         // The app closed while this answer was being written
         for (const m of Object.values(session.threads).flatMap((t) => t.messages)) {
           if (m.status === 'streaming') m.status = 'stopped';
+          for (const c of m.commands ?? []) if (c.status === 'waiting' || c.status === 'running') c.status = 'stopped';
         }
         this.#sessions.set(session.id, session);
       } catch (err) {
@@ -30,22 +31,24 @@ export class Store {
     return [...this.#sessions.values()]
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .map((s) => ({
-        id: s.id, title: s.title, updatedAt: s.updatedAt, provider: s.provider,
+        id: s.id, title: s.title, updatedAt: s.updatedAt, provider: s.provider, folder: s.folder ?? null,
         sideCount: Object.keys(s.threads).length - 1,
       }));
   }
 
   get(id) { return this.#sessions.get(id); }
 
-  create({ title, provider, model }) {
+  create({ title, provider, model, folder = null, web = false, terminal = 'off' }) {
     const now = Date.now();
     const session = {
-      version: 1, id: randomUUID(), title, provider, model, createdAt: now, updatedAt: now,
+      version: 1, id: randomUUID(), title, provider, model, folder, web, terminal, createdAt: now, updatedAt: now,
       threads: { main: { id: 'main', parent: null, anchor: null, messages: [] } },
     };
     this.#sessions.set(session.id, session);
     return session;
   }
+
+  add(session) { this.#sessions.set(session.id, session); }
 
   /** Writes to one file are queued, and the rename means a half-written file never remains. */
   save(session) {

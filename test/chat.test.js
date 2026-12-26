@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../server/store.js';
@@ -14,8 +14,9 @@ async function setup(t, script = {}) {
   const calls = [];
   const waiting = [];
   const fake = (id) => ({
-    async run({ ref, prompt, onDelta, signal }) {
-      calls.push({ id, ref, prompt });
+    async run({ ref, folder, web, system, prompt, onDelta, onFile, signal }) {
+      calls.push({ id, ref, prompt, folder, web, system });
+      if (folder) for (const action of ['read', 'edit', 'read']) onFile({ action, path: 'a.py' });
       if (ref && script.missing) throw new MissingContextError('gone');
       onDelta('answer ');
       if (script.hang) await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
@@ -91,4 +92,29 @@ test('deleting a side question deletes the ones inside it', async (t) => {
   await branch(a.threadId, s.threads[a.threadId].messages[1].id);
   await chat.removeThread(s.id, a.threadId);
   assert.deepEqual(Object.keys(s.threads), ['main']);
+});
+
+test('a folder belongs to the whole chat, and changing it starts from the text history', async (t) => {
+  const { dir, chat, calls, settle } = await setup(t);
+  const folder = await realpath(dir);
+  await writeFile(join(folder, 'AGENTS.md'), 'Ask one question at a time');
+  const s = await settle(() => chat.start({ ...ask('one'), folder }));
+  const first = s.threads.main.messages[1];
+  assert.equal(calls[0].folder, folder);
+  assert.match(calls[0].system, /Ask one question at a time/);
+  assert.deepEqual(first.files, [{ action: 'edit', path: 'a.py' }]);
+  await settle(() => chat.branch(s.id, { ...ask('why?'), parent: 'main', messageId: first.id, start: 0, end: 6, quote: 'answer' }));
+  assert.deepEqual([calls[1].folder, calls[1].ref], [folder, { n: 1 }]);
+
+  await chat.setFolder(s.id, null);
+  await settle(() => chat.send(s.id, 'main', ask('two')));
+  assert.deepEqual([calls[2].folder, calls[2].ref], [null, null]);
+  assert.match(calls[2].system, /You have no tools here/);
+  assert.equal(calls[2].web, false);
+  await chat.setWeb(s.id, true);
+  await settle(() => chat.send(s.id, 'main', ask('three')));
+  assert.equal(calls[3].web, true);
+  assert.match(calls[3].system, /You can search the web/);
+  assert.deepEqual(calls[3].ref, { n: 3 }, 'web search keeps the saved context');
+  await assert.rejects(chat.setFolder(s.id, '/'), { code: 'broad_folder' });
 });

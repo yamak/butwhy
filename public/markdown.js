@@ -28,6 +28,8 @@ const inlineMath = {
   renderer: (token) => math(token.tex, false),
 };
 
+let imageUrl = () => null; // set for the answer being rendered
+
 const marked = new Marked({
   gfm: true,
   extensions: [blockMath, inlineMath],
@@ -37,6 +39,13 @@ const marked = new Marked({
       const html = hljs.getLanguage(name) ? hljs.highlight(text, { language: name }).value : escape(text);
       return `<div class="code"><div class="code-bar" data-skip><span>${escape(name)}</span><button data-act="copy-code">${escape(tr('copy'))}</button></div><pre><code>${html}\n</code></pre></div>\n`;
     },
+    image({ href, text }) {
+      const url = imageUrl(href);
+      // Nothing loads from other websites, so an image there is only a link
+      return url
+        ? `<a class="figure" href="${escape(url)}" data-path="${escape(href)}"><img src="${escape(url)}" alt="${escape(text)}"></a>`
+        : `<a href="${escape(href)}">${escape(text || href)}</a>`;
+    },
     table(token) {
       const row = (cells, tag) => `<tr>${cells.map((c) => `<${tag}${c.align ? ` align="${c.align}"` : ''}>${this.parser.parseInline(c.tokens)}</${tag}>`).join('')}</tr>`;
       return `<div class="table"><table><thead>${row(token.header, 'th')}</thead><tbody>${token.rows.map((r) => row(r, 'td')).join('')}</tbody></table></div>\n`;
@@ -45,9 +54,11 @@ const marked = new Marked({
 });
 
 const clean = (html) => DOMPurify.sanitize(html, {
-  ADD_ATTR: ['data-act', 'data-skip'], FORBID_TAGS: ['style', 'form', 'input', 'textarea', 'select', 'img', 'video', 'audio'],
+  ADD_ATTR: ['data-act', 'data-skip'], FORBID_TAGS: ['style', 'form', 'input', 'textarea', 'select', 'video', 'audio'],
 });
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+  if (node.tagName === 'IMG' && !node.closest('.figure')) node.removeAttribute('src');
+  if (node.tagName === 'IMG') node.removeAttribute('srcset');
   if (node.tagName === 'A') { node.target = '_blank'; node.rel = 'noopener noreferrer'; }
 });
 
@@ -56,7 +67,8 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
  * earlier paragraph survives while the answer streams. onBlock runs for every new block.
  * A finished ```interactive block becomes a running widget.
  */
-export function renderMarkdown(root, text, { streaming, onBlock }) {
+export function renderMarkdown(root, text, { streaming, onBlock, imageUrl: toUrl }) {
+  imageUrl = toUrl;
   const tokens = marked.lexer(text);
   const blocks = tokens.filter(({ type }) => type !== 'space' && type !== 'def');
   let changed = false;

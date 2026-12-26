@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { HttpError, MissingContextError } from './errors.js';
-import { askText, withTranscript } from './prompts.js';
+import { runCommand } from './command.js';
+import { folderGuide, openFolder, readImage } from './files.js';
+import { listImports, readImport } from './imports.js';
+import { askText, systemPrompt, withTranscript } from './prompts.js';
 
 const titleFrom = (text) => {
   const line = text.trim().replace(/\s+/g, ' ');
@@ -9,6 +12,7 @@ const titleFrom = (text) => {
 
 export class Chat {
   #runs = new Map(); // messageId -> AbortController
+  #approvals = new Map(); // commandId -> fn(allowed)
   #pending = new Set(); // runs that may still have to save their answer
 
   constructor({ store, providers, emit }) {
@@ -31,7 +35,8 @@ export class Chat {
 
   async start(input) {
     const ask = this.#validAsk(input);
-    const session = this.store.create({ title: titleFrom(ask.text), provider: ask.provider, model: ask.model });
+    const folder = input.folder ? await openFolder(input.folder) : null;
+    const session = this.store.create({ title: titleFrom(ask.text), provider: ask.provider, model: ask.model, folder, web: input.web === true, terminal: folder ? this.#validTerminal(input.terminal ?? 'off') : 'off' });
     await this.#ask(session, session.threads.main, ask);
     return session;
   }
@@ -75,7 +80,7 @@ export class Chat {
     if (Object.values(session.threads).some((t) => t.anchor?.messageId === messageId)) {
       throw new HttpError(409, 'has_side_questions', 'This answer has side questions');
     }
-    Object.assign(message, { text: '', status: 'streaming', error: null, ref: null });
+    Object.assign(message, { text: '', status: 'streaming', error: null, ref: null, files: [], searches: [], commands: [] });
     await this.#save(session);
     this.#run(session, thread, message);
     return session;
@@ -92,6 +97,62 @@ export class Chat {
     session.title = title.trim().slice(0, 120);
     await this.#save(session);
     return session;
+  }
+
+  async imports() {
+    return (await listImports()).map(({ file, ...item }) => ({ ...item, imported: !!this.store.get(item.id) }));
+  }
+
+  /** Copies a Claude Code or Codex chat into ButWhy, or returns the copy made earlier. */
+  async import(id) {
+    if (this.store.get(id)) return this.store.get(id);
+    const session = await readImport(id);
+    if (this.store.get(id)) return this.store.get(id); // asked for twice at once
+    this.store.add(session);
+    await this.#save(session);
+    return session;
+  }
+
+  /** An image an answer refers to, from the folder that was attached when it was written. */
+  image(sessionId, messageId, path) {
+    const session = this.session(sessionId);
+    const message = Object.values(session.threads).flatMap((t) => t.messages).find((m) => m.id === messageId);
+    return readImage(message?.folder, path);
+  }
+
+  /** Attaches a folder to the whole chat, side questions included. null detaches it. */
+  async setFolder(sessionId, path) {
+    const session = this.session(sessionId);
+    const folder = path === null ? null : await openFolder(path);
+    if (folder !== session.folder) session.terminal = 'off'; // it was turned on for the other folder
+    session.folder = folder;
+    await this.#save(session);
+    return session;
+  }
+
+  /** Lets the whole chat search the web, or stops it. */
+  async setWeb(sessionId, on) {
+    const session = this.session(sessionId);
+    session.web = on === true;
+    await this.#save(session);
+    return session;
+  }
+
+  /** 'off', 'ask' before every command, or 'auto'. */
+  async setTerminal(sessionId, mode) {
+    const session = this.session(sessionId);
+    if (this.#validTerminal(mode) !== 'off' && !session.folder) throw new HttpError(400, 'bad_request', 'Attach a folder first');
+    session.terminal = mode;
+    await this.#save(session);
+    return session;
+  }
+
+  /** The learner's answer to a command that is waiting. */
+  decide(sessionId, commandId, allow) {
+    this.session(sessionId);
+    const answer = this.#approvals.get(commandId);
+    if (!answer) throw new HttpError(404, 'not_found', 'That command is no longer waiting');
+    answer(allow === true);
   }
 
   async removeThread(sessionId, threadId) {
@@ -123,6 +184,40 @@ export class Chat {
 
   #abortAll(thread) { for (const m of thread.messages) this.#runs.get(m.id)?.abort(); }
 
+  #validTerminal(mode) {
+    if (!['off', 'ask', 'auto'].includes(mode)) throw new HttpError(400, 'bad_request', 'Invalid terminal setting');
+    return mode;
+  }
+
+  /** Runs a command the model asked for, once it is allowed. Returns what the model gets to read. */
+  async #command({ session, answer, folder, signal, changed }, { command, reason, timeout_seconds: seconds }) {
+    if (typeof command !== 'string' || !command.trim() || command.length > 20000) return 'Give a command';
+    if ((session.terminal ?? 'off') === 'off' || session.folder !== folder) return 'The terminal is off in this chat. The learner can turn it on below the question box.';
+    signal.throwIfAborted();
+    const entry = { id: randomUUID(), command, reason: String(reason ?? '').slice(0, 300), status: 'waiting', exitCode: null, output: '' };
+    answer.commands.push(entry);
+    if (session.terminal === 'ask') {
+      changed();
+      const allowed = await new Promise((resolve) => {
+        this.#approvals.set(entry.id, resolve);
+        signal.addEventListener('abort', () => resolve(false), { once: true });
+      });
+      this.#approvals.delete(entry.id);
+      if (!allowed) {
+        entry.status = signal.aborted ? 'stopped' : 'declined';
+        changed();
+        return "The learner declined this command. Don't try to reach the same thing another way. Ask what they would like instead.";
+      }
+    }
+    entry.status = 'running';
+    changed();
+    const { exitCode, output, ended, limit } = await runCommand(command, { cwd: folder, signal, seconds });
+    Object.assign(entry, { status: ended ?? 'done', exitCode, output });
+    changed();
+    const state = ended === 'timeout' ? `Stopped after ${limit} seconds` : ended ? 'Stopped' : `Exit code ${exitCode}`;
+    return `${state}\n${output || '(no output)'}`;
+  }
+
   #validAsk({ text, provider, model }) {
     if (typeof text !== 'string' || !text.trim()) throw new HttpError(400, 'empty', 'The question is empty');
     if (text.length > 200000) throw new HttpError(413, 'too_long', 'The question is too long');
@@ -135,7 +230,7 @@ export class Chat {
     const now = Date.now();
     const answer = {
       id: randomUUID(), role: 'assistant', text: '', status: 'streaming',
-      provider, model, modelName: null, ref: null, error: null, createdAt: now,
+      provider, model, modelName: null, ref: null, error: null, files: [], searches: [], commands: [], createdAt: now,
     };
     thread.messages.push({ id: randomUUID(), role: 'user', text, createdAt: now }, answer);
     session.updatedAt = now;
@@ -172,7 +267,11 @@ export class Chat {
     const previous = index >= 2
       ? thread.messages[index - 2]
       : thread.parent && session.threads[thread.parent].messages.find((m) => m.id === thread.anchor.messageId);
-    const usable = previous && previous.status === 'done' && previous.provider === answer.provider && previous.ref;
+    // The saved context belongs to one folder: the CLIs look it up there, and its tools stay with it
+    const folder = answer.folder = session.folder ?? null;
+    const web = !!session.web;
+    const usable = previous && previous.status === 'done' && previous.provider === answer.provider
+      && (previous.folder ?? null) === folder && previous.ref;
 
     const turns = this.#lineage(session, thread, index);
     const prompt = turns.pop().text;
@@ -180,8 +279,14 @@ export class Chat {
     this.#runs.set(answer.id, controller);
 
     const emit = (event) => this.emit({ sessionId: session.id, threadId: thread.id, messageId: answer.id, ...event });
-    const attempt = (ref) => this.providers[answer.provider].run({
+    const changed = () => emit({ type: 'activity', files: answer.files, searches: answer.searches, commands: answer.commands });
+    const terminal = !!folder && (session.terminal ?? 'off') !== 'off';
+    const attempt = async (ref) => this.providers[answer.provider].run({
       ref,
+      folder,
+      web,
+      terminal,
+      system: systemPrompt({ folder, web, terminal, guide: folder && await folderGuide(folder) }),
       prompt: ref ? prompt : withTranscript(turns, prompt),
       model: answer.model,
       signal: controller.signal,
@@ -190,9 +295,22 @@ export class Chat {
         emit({ type: 'delta', at: answer.text.length, text });
         answer.text += text;
       },
+      onFile: ({ action, path }) => {
+        const known = answer.files.find((f) => f.path === path);
+        if (!known) answer.files.push({ action, path });
+        else if (known.action === 'read') known.action = action;
+        changed();
+      },
+      onCommand: (args) => this.#command({ session, answer, folder, signal: controller.signal, changed }, args),
+      onSearch: (query) => {
+        if (answer.searches.includes(query)) return;
+        answer.searches.push(query);
+        changed();
+      },
     });
 
     try {
+      if (folder) await openFolder(folder); // it may have been moved or deleted
       const result = await attempt(usable || null).catch((err) => {
         if (usable && err instanceof MissingContextError) return attempt(null);
         throw err;

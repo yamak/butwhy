@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
 import { Chat } from './chat.js';
 import { HttpError } from './errors.js';
-import { SYSTEM_PROMPT } from './prompts.js';
+import { listFolders } from './files.js';
 import { createClaude } from './providers/claude.js';
 import { createCodex } from './providers/codex.js';
 
@@ -41,6 +41,9 @@ const HEADERS = {
 // Model-written widgets run here: scripts allowed, but no origin, no network and no app access
 const WIDGET_CSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
+// An SVG opened on its own must not run scripts as part of the app
+const IMAGE_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
+
 const notFound = () => new HttpError(404, 'not_found', 'Not found');
 
 async function serveFile(res, pathname) {
@@ -70,11 +73,10 @@ async function readJson(req) {
 /** Starts the app on 127.0.0.1. `providers` can be replaced in tests. */
 export async function start({ port, dataDir, providers }) {
   if (!providers) {
-    // The CLIs run in an empty folder and never see your files
+    // Without an attached folder the CLIs run in an empty one and never see your files
     const cwd = join(dataDir, 'workspace');
     await mkdir(cwd, { recursive: true });
-    const options = { cwd, systemPrompt: SYSTEM_PROMPT };
-    providers = { claude: createClaude(options), codex: createCodex(options) };
+    providers = { claude: createClaude({ cwd }), codex: createCodex({ cwd }) };
   }
   const store = new Store(join(dataDir, 'sessions'));
   await store.load();
@@ -88,17 +90,22 @@ export async function start({ port, dataDir, providers }) {
 
   const routes = [
     ['GET', /^\/api\/app$/, () => ({ name: 'butwhy', version: VERSION })],
+    ['GET', /^\/api\/folders$/, (_, { path }) => listFolders(path)],
+    ['GET', /^\/api\/imports$/, () => chat.imports()],
+    ['POST', /^\/api\/imports$/, (_, { id }) => chat.import(id)],
     ['GET', /^\/api\/sessions$/, () => store.list()],
     ['GET', /^\/api\/providers$/, async () => Object.fromEntries(
       await Promise.all(Object.values(providers).map(async (p) => [p.id, await p.status()])),
     )],
     ['POST', /^\/api\/sessions$/, (_, body) => chat.start(body)],
     ['GET', /^\/api\/sessions\/([\w-]+)$/, ([id]) => chat.session(id)],
-    ['PATCH', /^\/api\/sessions\/([\w-]+)$/, ([id], body) => chat.rename(id, body.title)],
+    ['PATCH', /^\/api\/sessions\/([\w-]+)$/, ([id], body) => ('folder' in body ? chat.setFolder(id, body.folder) : 'web' in body ? chat.setWeb(id, body.web)
+      : 'terminal' in body ? chat.setTerminal(id, body.terminal) : chat.rename(id, body.title))],
     ['DELETE', /^\/api\/sessions\/([\w-]+)$/, async ([id]) => { await chat.removeSession(id); return {}; }],
     ['POST', /^\/api\/sessions\/([\w-]+)\/threads$/, ([id], body) => chat.branch(id, body)],
     ['DELETE', /^\/api\/sessions\/([\w-]+)\/threads\/([\w-]+)$/, ([id, tid]) => chat.removeThread(id, tid)],
     ['POST', /^\/api\/sessions\/([\w-]+)\/threads\/([\w-]+)\/messages$/, ([id, tid], body) => chat.send(id, tid, body)],
+    ['POST', /^\/api\/sessions\/([\w-]+)\/commands\/([\w-]+)$/, ([id, cid], body) => { chat.decide(id, cid, body.allow); return {}; }],
     ['POST', /^\/api\/sessions\/([\w-]+)\/messages\/([\w-]+)\/stop$/, ([id, mid]) => { chat.stop(id, mid); return {}; }],
     ['POST', /^\/api\/sessions\/([\w-]+)\/messages\/([\w-]+)\/retry$/, ([id, mid]) => chat.retry(id, mid)],
   ];
@@ -114,7 +121,7 @@ export async function start({ port, dataDir, providers }) {
   const server = http.createServer(async (req, res) => {
     try {
       guard(req);
-      const { pathname } = new URL(req.url, 'http://localhost');
+      const { pathname, searchParams } = new URL(req.url, 'http://localhost');
       if (pathname === '/api/events') {
         res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream' });
         res.write('retry: 1000\n\n');
@@ -123,10 +130,15 @@ export async function start({ port, dataDir, providers }) {
         return;
       }
       if (!pathname.startsWith('/api/')) return await serveFile(res, pathname);
+      const image = req.method === 'GET' && /^\/api\/sessions\/([\w-]+)\/messages\/([\w-]+)\/image$/.exec(pathname);
+      if (image) {
+        const { type, data } = await chat.image(image[1], image[2], searchParams.get('path'));
+        return res.writeHead(200, { ...HEADERS, 'Content-Type': type, 'Content-Security-Policy': IMAGE_CSP }).end(data);
+      }
       for (const [method, pattern, handler] of routes) {
         const match = req.method === method && pattern.exec(pathname);
         if (!match) continue;
-        const body = method === 'GET' ? {} : await readJson(req);
+        const body = method === 'GET' ? Object.fromEntries(searchParams) : await readJson(req);
         const result = await handler(match.slice(1), body);
         return res.writeHead(200, { ...HEADERS, 'Content-Type': 'application/json' }).end(JSON.stringify(result));
       }

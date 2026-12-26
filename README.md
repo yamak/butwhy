@@ -9,7 +9,7 @@
 Select the part that puzzles you and ask right there. The side question gets its own thread,<br>
 the main chat stays exactly where it was. Works with Claude and ChatGPT, on your own machine.
 
-[Install](#install) · [How it works](#how-it-works) · [Privacy](#privacy-and-safety) · [Türkçe](#türkçe)
+[Install](#install) · [Attach a folder](#attach-a-folder) · [How it works](#how-it-works) · [Privacy](#privacy-and-safety) · [Türkçe](#türkçe)
 
 </div>
 
@@ -25,6 +25,7 @@ You are reading a good explanation and one sentence doesn't click. Ask about it 
 - **Ask in place.** Select any passage and type, or tap *Explain it simply*, *Give an example* or *But why?* You don't have to wait for the answer to finish.
 - **Go as deep as you like.** Select text inside a side answer to open another level. Each level knows the ones above it.
 - **Learn by doing.** When trying something teaches more than reading, the answer includes a small interactive example.
+- **Work on real files.** Attach a folder to a chat: the AI reads your notes and code, writes examples into it, and you run them.
 - **Mix models.** Read an answer from ChatGPT and ask Claude about it, or the other way round.
 - **Pick up where you left off.** Highlights, side questions and your reading position are still there tomorrow.
 - **Read comfortably.** Math, code and tables, light and dark themes, English and Turkish.
@@ -65,6 +66,31 @@ Your browser opens at http://localhost:6161.
 | | `BUTWHY_USE_API_KEY=1` | off | Let the tools use API keys from your environment, such as `ANTHROPIC_API_KEY` |
 | | `CLAUDE_CONFIG_DIR` | `~/.claude` | Which Claude Code profile to use |
 
+## Attach a folder
+
+Click **Attach a folder** under the question box and pick one, for example a course you are working through. The AI can then list, search, read, create and edit files there. You run the code and tell it what happened, or turn on the terminal. An `AGENTS.md` or `CLAUDE.md` in the folder is followed as guidance, so you can describe how you like to be taught. Each answer shows which files it read or changed, and images from the folder, such as a plot your script saved, appear inside the answer.
+
+Both can search a PDF and read the pages that matter, which needs `pdftotext` from Poppler (`apt install poppler-utils` or `brew install poppler`). Scanned pages without text can only be read by Claude.
+
+## Let it run commands
+
+With a folder attached, **Terminal** lets the AI run commands there. It is off by default and set for each chat:
+
+- **Ask before every command:** you see the command and allow or decline it.
+- **Run without asking:** for work you would trust to a script.
+
+Commands start in the folder but run with all of your own permissions, so they can reach other files and the network. Read them before you allow them. Stopping the answer stops the command too, and its output stays under the answer. Attaching another folder turns the terminal off again.
+
+## Search the web
+
+Web search is off until you turn on **Search the web** for a chat. The AI then searches when it needs something recent or exact, links its sources, and the answer shows what it searched for.
+
+## Import a chat
+
+**Import from Claude Code or Codex**, below the chat list, shows the chats those tools saved on this computer. Pick one to copy its questions and final answers, then read it with side questions or continue it. The folder it was working in is attached if it still exists. The original is not changed. When you attach a folder that has such chats, ButWhy offers to show them.
+
+Tool output and remarks between steps are left out. Your first new question sends the copied conversation along as text, so a long one uses more of your limits; beyond about 300,000 characters the oldest part is dropped.
+
 ## How it works
 
 ButWhy is a small local server that runs the `claude` and `codex` commands you already have. It never sees your password or tokens.
@@ -84,7 +110,9 @@ If you switch between Claude and ChatGPT, or a tool has cleaned up an old sessio
 
 - Chats are plain JSON files on your computer. Your questions go to Anthropic or OpenAI through their own tools, and nowhere else.
 - The server only listens on `127.0.0.1` and rejects requests from other websites.
-- The models get no access to your files, shell or connected apps such as Gmail.
+- The models get no access to connected apps such as Gmail, none to your files unless you attach a folder, and none to your shell unless you turn on the terminal for a chat. A command you allow is not limited to the folder.
+- Web search is off by default. When you turn it on, searches go out through Anthropic or OpenAI. With a folder attached as well, a search could contain something from your files, although the AI is told not to do that.
+- An attached folder can be read and changed by the model, side questions included, without asking you each time. What it reads goes to Anthropic or OpenAI. With the terminal off, files outside the folder stay out of reach, also through links, and so do changes to `.git`. Keep a folder you care about in Git so you can review and undo changes.
 - Interactive examples are code written by a model. They run in a sandbox that cannot reach the network, your chats or the rest of the page.
 
 ## Accounts and usage
@@ -106,13 +134,17 @@ npm run dev
 npm test
 ```
 
-The `git config` line turns on a check that stops a commit containing keys or private files. The same check runs on GitHub and before publishing to npm.
+The `git config` line turns on a check that stops a commit containing keys, private files, or your own home folder, user name or Git email. The check for keys and private files also runs on GitHub and before publishing to npm.
 
 There is no build step: `server/` is plain Node.js and `public/` is plain JavaScript and CSS. To add a language, add its texts to `public/i18n.js`. The ChatGPT side uses `codex app-server`, which is still experimental, so a Codex update may need changes in `server/providers/codex.js`.
 
 ## Türkçe
 
 ButWhy, Claude veya ChatGPT'nin cevabını okurken takıldığın yeri seçip orada soru sormanı sağlar. Yan soru kendi dalında ilerler, ana sohbet bölünmez. Yan cevabın içinden de yeni bir yan soru açabilirsin.
+
+Soru kutusunun altındaki **Klasör bağla** ile bilgisayarındaki bir klasörü sohbete bağlayabilirsin. Yapay zekâ oradaki dosyaları okur, düzenler ve örnek kod yazar; kodu sen çalıştırırsın ya da **Terminal** düğmesiyle ona izin verirsin (varsayılan olarak kapalı, istersen her komutta sorar). Klasörde `AGENTS.md` veya `CLAUDE.md` varsa ona uyar. Klasördeki görseller cevabın içinde görünür, PDF'lerde arama yapılabilir (`poppler-utils` gerekir). Güncel bilgi gerektiğinde **Web'de ara** düğmesini açabilirsin.
+
+Sohbet listesinin altındaki **Claude Code veya Codex'ten taşı** ile bu bilgisayardaki eski sohbetlerini kopyalayıp kaldığın yerden devam edebilirsin.
 
 Node.js 22+ ile `claude` veya `codex` komutlarından birinde oturum açık olmalı. Ardından:
 

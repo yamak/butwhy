@@ -24,6 +24,7 @@
     <button class="new-btn" data-act="new"><i data-icon="plus"></i><span data-i18n="newChat"></span></button>
     <label class="search"><i data-icon="search"></i><input id="filter" type="search" data-i18n-placeholder="search" data-i18n-label="search"></label>
     <nav id="sessions"></nav>
+    <button class="import-btn" data-act="imports" data-i18n="importOpen"></button>
     <div class="side-foot">
       <div><div id="accounts"></div><a id="version" target="_blank" rel="noopener noreferrer" hidden></a></div>
       <span class="prefs"><button class="icon-btn lang" data-act="language" data-i18n-label="language"></button><button class="icon-btn" data-act="theme" data-i18n-label="theme" data-icon="theme"></button></span>
@@ -36,12 +37,13 @@
       <button class="text-btn" id="notes-btn" data-act="notes"></button>
     </header>
     <div id="scroll" tabindex="-1"><div id="page"><div id="thread"></div><div id="margin" data-i18n-label="sides"></div></div></div>
-    <div id="main-composer"></div>
+    <div id="main-composer"><div id="approval" role="alertdialog" data-i18n-label="approve" hidden></div><div id="folder-hint" role="status" hidden></div></div>
   </main>
   <div id="resizer" role="separator" aria-orientation="vertical" data-i18n-label="panelWidth" tabindex="0"></div>
   <aside id="panel" data-i18n-label="side"></aside>
 </div>
 <div id="asker" hidden></div>
+<dialog id="imports" data-i18n-label="importTitle"></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>
