@@ -163,6 +163,8 @@ mark[data-thread]:hover, mark.active { background: color-mix(in srgb, var(--c) v
 /* Composer */
 #main-composer { width: min(752px, 100% - 24px); margin: 0 auto; padding-bottom: 16px; flex: none; }
 #main:has(#page.wide) #main-composer { transform: translateX(-130px); }
+/* In front of the scrolled text, which would otherwise paint over the frame */
+#main-composer, #panel .composer { position: relative; z-index: 1; }
 .composer { background: var(--raised); border-radius: 18px; box-shadow: 0 0 0 1px var(--line), 0 6px 24px #17191f0f; padding: 12px 10px 8px 16px; transition: box-shadow .15s; }
 .composer:focus-within { box-shadow: 0 0 0 1.5px var(--ink-3), 0 6px 24px #17191f0f; }
 .composer textarea, #asker textarea { width: 100%; resize: none; display: block; outline: none; font-size: 16px; line-height: 1.5; }
