@@ -184,6 +184,11 @@ textarea::placeholder { color: var(--ink-3); }
 .send { width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; background: var(--ink); color: var(--bg); flex: none; }
 .send:disabled { background: var(--q); color: var(--ink-3); cursor: default; }
 
+.to-end { position: absolute; left: 50%; bottom: calc(100% + 12px); width: 36px; height: 36px; margin-left: -18px; border-radius: 50%; background: var(--raised); color: var(--ink-2); box-shadow: 0 0 0 1px var(--line), var(--shadow); opacity: 0; visibility: hidden; transform: translateY(6px); transition: opacity .15s, transform .15s, visibility .15s; }
+.to-end.on { opacity: 1; visibility: visible; transform: none; }
+.to-end:hover { background: var(--q); }
+.empty .to-end { display: none; }
+
 /* Side panel */
 #resizer { display: none; width: 9px; margin: 0 -4px; z-index: 2; cursor: col-resize; touch-action: none; }
 #resizer:hover, #resizer:focus-visible { background: linear-gradient(90deg, transparent 3px, var(--ink-3) 3px 5px, transparent 5px); outline: none; }

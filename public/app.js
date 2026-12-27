@@ -448,6 +448,35 @@ function scrollToLastQuestion(scroller, container) {
   scroller.scrollTo({ top, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 }
 
+/** A button above the composer that appears while the end of the thread is out of sight below. */
+function createEndButton(host) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'icon-btn to-end';
+  button.dataset.i18nLabel = 'toEnd';
+  button.innerHTML = ICONS.down;
+  host.append(button);
+  let scroller, content;
+  // The page has empty room below the last answer, so measure the text and not the page
+  const below = () => content.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom;
+  const update = () => { button.classList.toggle('on', !!content?.isConnected && below() > 80); };
+  const resized = new ResizeObserver(update);
+  button.addEventListener('click', () => {
+    scroller.scrollBy({ top: below() + 16, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  });
+  return function watch(nextScroller, nextContent) {
+    button.title = button.ariaLabel = tr('toEnd'); // the panel's button is not in the page when labels are written
+    scroller?.removeEventListener('scroll', update);
+    resized.disconnect();
+    [scroller, content] = [nextScroller, nextContent];
+    scroller.addEventListener('scroll', update, { passive: true });
+    resized.observe(scroller);
+    resized.observe(content);
+  };
+}
+createEndButton($('#main-composer'))($('#scroll'), $('#thread'));
+const watchPanelEnd = createEndButton(sideComposer.el);
+
 // ---------- Main view ----------
 function renderMain() {
   const { session } = state;
@@ -546,6 +575,7 @@ function renderPanel() {
       <div class="panel-scroll"><button class="quote" data-act="show-anchor" title="${esc(tr('showAnchor'))}"></button><div class="panel-thread"></div></div>`;
     $('.quote', panel).textContent = thread.anchor.quote;
     panel.append(sideComposer.el);
+    watchPanelEnd($('.panel-scroll', panel), $('.panel-thread', panel));
   }
   renderThread($('.panel-thread', panel), thread);
   sideComposer.setBusy(isBusy(thread));
