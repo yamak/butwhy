@@ -105,6 +105,8 @@ export async function start({ port, dataDir, providers }) {
     ['POST', /^\/api\/sessions\/([\w-]+)\/threads$/, ([id], body) => chat.branch(id, body)],
     ['DELETE', /^\/api\/sessions\/([\w-]+)\/threads\/([\w-]+)$/, ([id, tid]) => chat.removeThread(id, tid)],
     ['POST', /^\/api\/sessions\/([\w-]+)\/threads\/([\w-]+)\/messages$/, ([id, tid], body) => chat.send(id, tid, body)],
+    ['POST', /^\/api\/sessions\/([\w-]+)\/highlights$/, ([id], body) => chat.highlight(id, body)],
+    ['DELETE', /^\/api\/sessions\/([\w-]+)\/highlights\/([\w-]+)$/, ([id, hid]) => chat.removeHighlight(id, hid)],
     ['POST', /^\/api\/sessions\/([\w-]+)\/commands\/([\w-]+)$/, ([id, cid], body) => { chat.decide(id, cid, body.allow); return {}; }],
     ['POST', /^\/api\/sessions\/([\w-]+)\/messages\/([\w-]+)\/stop$/, ([id, mid]) => { chat.stop(id, mid); return {}; }],
     ['POST', /^\/api\/sessions\/([\w-]+)\/messages\/([\w-]+)\/retry$/, ([id, mid]) => chat.retry(id, mid)],

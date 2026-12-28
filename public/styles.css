@@ -2,7 +2,7 @@
   --bg: #ffffff; --rail: #f3f4f7; --raised: #ffffff; --ink: #17191f; --ink-2: #565b68; --ink-3: #6f7583;
   --line: #e3e5eb; --hover: #17191f0d; --q: #eff1f5; --code: #f6f7f9; --danger: #b3261e; --focus: #3b63d8;
   --shadow: 0 1px 2px #17191f0f, 0 12px 36px #17191f24;
-  --h0: #ffe14d; --h1: #8ceabb; --h2: #ffb1d2; --h3: #a6d3ff; --h4: #ffc58f;
+  --h0: #ffe14d; --h1: #8ceabb; --h2: #ffb1d2; --h3: #a6d3ff; --h4: #ffc58f; --hl: #c9adff;
   --mark: 62%; --mark-on: 100%; --wash: 16%;
   --k1: #8a2f86; --k2: #1f6f4a; --k3: #2457b8; --k4: #9a4a12;
   --ui: 'Hanken Grotesk Variable', system-ui, sans-serif;
@@ -19,7 +19,7 @@
   color-scheme: dark;
 }
 [data-color='0'] { --c: var(--h0); } [data-color='1'] { --c: var(--h1); } [data-color='2'] { --c: var(--h2); }
-[data-color='3'] { --c: var(--h3); } [data-color='4'] { --c: var(--h4); }
+[data-color='3'] { --c: var(--h3); } [data-color='4'] { --c: var(--h4); } [data-color='highlight'] { --c: var(--hl); }
 
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
@@ -141,8 +141,16 @@ h1, h2, h3, p { margin: 0; }
 .widget-wait { padding: 28px 16px; font-family: var(--ui); }
 
 mark { color: inherit; background: color-mix(in srgb, var(--c) var(--mark), transparent); border-radius: 3px; padding: .08em 0; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-mark[data-thread] { cursor: pointer; transition: background .15s; }
-mark[data-thread]:hover, mark.active { background: color-mix(in srgb, var(--c) var(--mark-on), transparent); }
+mark[data-thread], mark[data-highlight] { cursor: pointer; transition: background .15s; }
+mark[data-thread]:hover, mark[data-highlight]:hover, mark.active { background: color-mix(in srgb, var(--c) var(--mark-on), transparent); }
+mark.found { animation: found 1.6s ease-out; }
+@keyframes found { 0%, 60% { background: color-mix(in srgb, var(--c) var(--mark-on), transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) var(--mark-on), transparent); } }
+
+/* Marked places, drawn over the scrollbar. Only the ticks take clicks, so the scrollbar still works */
+.rail { position: absolute; right: 0; width: 14px; z-index: 1; pointer-events: none; }
+.rail button { position: absolute; right: 0; width: 14px; border-radius: 2px 0 0 2px; pointer-events: auto; background: color-mix(in srgb, var(--c) 88%, var(--ink)); }
+.rail button::before { content: ''; position: absolute; inset: -1px 0 -1px -6px; }
+.rail button:hover { width: 20px; }
 
 .foot { font-size: 13px; color: var(--ink-3); min-height: 32px; margin-top: 10px; }
 .tools { display: flex; align-items: center; gap: 2px; }
@@ -192,7 +200,7 @@ textarea::placeholder { color: var(--ink-3); }
 /* Side panel */
 #resizer { display: none; width: 9px; margin: 0 -4px; z-index: 2; cursor: col-resize; touch-action: none; }
 #resizer:hover, #resizer:focus-visible { background: linear-gradient(90deg, transparent 3px, var(--ink-3) 3px 5px, transparent 5px); outline: none; }
-#panel { display: none; width: var(--panel); flex: none; flex-direction: column; border-left: 1px solid var(--line); }
+#panel { position: relative; display: none; width: var(--panel); flex: none; flex-direction: column; border-left: 1px solid var(--line); }
 .panel-open #panel { display: flex; } .panel-open #resizer { display: block; }
 #panel header { height: 56px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 12px; }
 #panel h2 { flex: 1; font-size: 15px; font-weight: 600; padding-left: 6px; }
@@ -209,13 +217,15 @@ textarea::placeholder { color: var(--ink-3); }
 
 /* Popup for asking about a selection */
 #asker, .menu { position: fixed; z-index: 20; background: var(--raised); border-radius: 16px; box-shadow: 0 0 0 1px var(--line), var(--shadow); }
-#asker { width: min(500px, 100vw - 24px); padding: 8px; animation: pop .14s ease-out; }
+#asker { width: min(580px, 100vw - 24px); padding: 8px; animation: pop .14s ease-out; }
 @keyframes pop { from { opacity: 0; transform: translateY(4px); } }
 #asker form { display: flex; align-items: flex-end; gap: 8px; padding-left: 8px; }
 #asker textarea { padding: 5px 0; }
 .quick { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .quick button:not(.model-btn) { height: 32px; padding: 0 10px; border-radius: 8px; background: var(--q); font-size: 13.5px; }
 .quick button:not(.model-btn):hover { background: color-mix(in srgb, var(--h0) var(--mark), var(--raised)); }
+.quick .mark-btn::before { content: ''; display: inline-block; width: 11px; height: 11px; margin-right: 6px; border-radius: 3px; vertical-align: -1px; background: color-mix(in srgb, var(--c) var(--mark-on), transparent); }
+.quick button.mark-btn:hover { background: color-mix(in srgb, var(--c) var(--mark), var(--raised)); }
 .quick .model-btn { margin-left: auto; max-width: 100%; }
 .menu { z-index: 30; padding: 6px; min-width: 220px; max-height: 60vh; overflow-y: auto; }
 .menu-head { font-size: 12.5px; color: var(--ink-3); padding: 8px 10px 4px; }

@@ -1,7 +1,7 @@
 import { lang, messages, setLang, tr } from '/i18n.js';
 import { renderMarkdown } from '/markdown.js';
 import { updateWidgetTheme } from '/widgets.js';
-import { applyMark, rangeToOffsets, removeMarks } from '/anchors.js';
+import { applyMark, rangeToOffsets, removeMarks, textBetween } from '/anchors.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -25,6 +25,8 @@ const ICONS = {
   back: svg('<path d="M11.5 5 6.5 10l5 5"/>'),
 };
 document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = ICONS[el.dataset.icon]; });
+
+const motion = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
 
 const store = {
   get: (k, fallback) => { try { return JSON.parse(localStorage[k]) ?? fallback; } catch { return fallback; } },
@@ -359,6 +361,7 @@ const stopThread = attempt(async (threadId) => {
 
 // ---------- Messages ----------
 const threadsOn = (messageId) => Object.values(state.session.threads).filter((t) => t.anchor?.messageId === messageId);
+const highlightsOn = (messageId) => (state.session.highlights ?? []).filter((h) => h.messageId === messageId);
 const isBusy = (thread) => thread?.messages.at(-1)?.status === 'streaming';
 
 function renderThread(container, thread) {
@@ -381,7 +384,11 @@ function renderThread(container, thread) {
 
 function renderAnswer(el, m, isLast) {
   const body = $('.body', el);
-  const anchors = threadsOn(m.id).map((t) => ({ id: t.id, color: t.color, ...t.anchor }));
+  const threads = threadsOn(m.id);
+  const anchors = [
+    ...threads.map((t) => ({ id: t.id, color: t.color, ...t.anchor })),
+    ...highlightsOn(m.id).map((h) => ({ ...h, kind: 'highlight', color: 'highlight' })),
+  ];
   removeMarks(body, new Set(anchors.map((a) => a.id)));
   const { id: sessionId } = state.session;
   renderMarkdown(body, m.text, {
@@ -393,7 +400,7 @@ function renderAnswer(el, m, isLast) {
   el.classList.toggle('streaming', m.status === 'streaming');
 
   const foot = $('.foot', el);
-  const key = [m.status, isLast, m.modelName, m.error, !!m.text, anchors.length, JSON.stringify([m.files, m.searches, m.commands])].join('|');
+  const key = [m.status, isLast, m.modelName, m.error, !!m.text, threads.length, JSON.stringify([m.files, m.searches, m.commands])].join('|');
   if (foot._key === key) return;
   foot._key = key;
   const files = commandsHtml(m.commands ?? []) + filesHtml(m.files ?? [], m.searches ?? []);
@@ -405,7 +412,7 @@ function renderAnswer(el, m, isLast) {
     : m.status === 'stopped' ? `<p class="stopped">${esc(tr('stopped'))}</p>` : '';
   foot.innerHTML = `${note}${files}<div class="tools"><span class="by"><span class="dot ${m.provider}"></span>${esc(m.modelName ?? PROVIDER[m.provider])}</span>
     ${m.text ? `<button class="icon-btn" data-act="copy" aria-label="${esc(tr('copyAnswer'))}" title="${esc(tr('copy'))}">${ICONS.copy}</button>` : ''}
-    ${isLast && !anchors.length ? `<button class="icon-btn" data-act="retry" aria-label="${esc(tr('retry'))}" title="${esc(tr('retry'))}">${ICONS.retry}</button>` : ''}</div>`;
+    ${isLast && !threads.length ? `<button class="icon-btn" data-act="retry" aria-label="${esc(tr('retry'))}" title="${esc(tr('retry'))}">${ICONS.retry}</button>` : ''}</div>`;
 }
 
 /** The address of an image in the attached folder; null when it is somewhere else. */
@@ -445,7 +452,7 @@ function scrollToLastQuestion(scroller, container) {
   const q = [...container.querySelectorAll('.msg.user')].at(-1);
   if (!q) return;
   const top = q.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 24;
-  scroller.scrollTo({ top, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  scroller.scrollTo({ top, behavior: motion() });
 }
 
 /** A button above the composer that appears while the end of the thread is out of sight below. */
@@ -462,7 +469,7 @@ function createEndButton(host) {
   const update = () => { button.classList.toggle('on', !!content?.isConnected && below() > 80); };
   const resized = new ResizeObserver(update);
   button.addEventListener('click', () => {
-    scroller.scrollBy({ top: below() + 16, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    scroller.scrollBy({ top: below() + 16, behavior: motion() });
   });
   return function watch(nextScroller, nextContent) {
     button.title = button.ariaLabel = tr('toEnd'); // the panel's button is not in the page when labels are written
@@ -477,6 +484,82 @@ function createEndButton(host) {
 createEndButton($('#main-composer'))($('#scroll'), $('#thread'));
 const watchPanelEnd = createEndButton(sideComposer.el);
 
+/** Colored ticks over the scrollbar, one for every marked passage. A click goes there. */
+function createRail(host) {
+  const rail = document.createElement('nav');
+  rail.className = 'rail';
+  rail.dataset.i18nLabel = 'places';
+  let scroller, content;
+  const draw = () => {
+    if (!scroller?.isConnected) return;
+    const height = scroller.clientHeight, full = scroller.scrollHeight;
+    const have = new Map([...rail.children].map((el) => [el.dataset.for, el]));
+    const places = new Map();
+    if (full > height) {
+      const base = scroller.getBoundingClientRect().top - scroller.scrollTop;
+      for (const mark of content.querySelectorAll('mark[data-thread], mark[data-highlight]')) {
+        const id = mark.dataset.thread ?? mark.dataset.highlight;
+        const { top, bottom } = mark.getBoundingClientRect();
+        const place = places.get(id) ?? { mark, top: top - base };
+        places.set(id, { ...place, bottom: bottom - base });
+      }
+    }
+    Object.assign(rail.style, { top: `${scroller.offsetTop}px`, height: `${height}px` });
+    const ticks = [...places].map(([id, { mark, top, bottom }]) => {
+      let el = have.get(id);
+      have.delete(id);
+      if (!el) {
+        el = document.createElement('button');
+        el.type = 'button';
+        el.dataset.for = id;
+        el.dataset.color = mark.dataset.color;
+        const thread = state.session.threads[id];
+        const text = thread ? thread.messages[0].text : state.session.highlights?.find((h) => h.id === id)?.quote ?? '';
+        el.title = el.ariaLabel = text.length > 120 ? `${text.slice(0, 118)}…` : text;
+        el.addEventListener('click', () => goTo(content, id));
+        rail.append(el);
+      }
+      const size = Math.max(5, (bottom - top) / full * height);
+      return { el, size, y: top / full * height };
+    }).sort((a, b) => a.y - b.y);
+    have.forEach((el) => el.remove());
+    // Neighbours stay apart so each can be clicked, as long as there is room
+    let floor = 0;
+    for (const t of ticks) { t.y = Math.max(t.y, floor); floor = t.y + t.size + 2; }
+    let ceiling = height;
+    for (const t of ticks.reverse()) {
+      t.y = Math.max(0, Math.min(t.y, ceiling - t.size));
+      ceiling = t.y - 2;
+      Object.assign(t.el.style, { top: `${t.y}px`, height: `${t.size}px` });
+    }
+  };
+  const resized = new ResizeObserver(draw);
+  return {
+    draw,
+    watch(nextScroller, nextContent) {
+      rail.ariaLabel = tr('places');
+      host.append(rail);
+      resized.disconnect();
+      [scroller, content] = [nextScroller, nextContent];
+      resized.observe(scroller);
+      resized.observe(content);
+    },
+  };
+}
+const mainRail = createRail($('#main'));
+mainRail.watch($('#scroll'), $('#thread'));
+const panelRail = createRail($('#panel'));
+
+/** Scrolls to a marked passage and makes it light up for a moment. */
+function goTo(root, id) {
+  const marks = root.querySelectorAll(`mark[data-thread="${id}"], mark[data-highlight="${id}"]`);
+  marks[0]?.scrollIntoView({ block: 'center', behavior: motion() });
+  for (const mark of marks) {
+    mark.classList.add('found');
+    setTimeout(() => mark.classList.remove('found'), 1600);
+  }
+}
+
 // ---------- Main view ----------
 function renderMain() {
   const { session } = state;
@@ -489,6 +572,7 @@ function renderMain() {
     $('#thread').innerHTML = `<div class="hello"><h1>${esc(tr('helloTitle'))}</h1>
       <p>${tr('helloText', { mark: `<mark data-color="0">${esc(tr('helloMark'))}</mark>` })}</p></div>`;
     $('#margin').innerHTML = '';
+    mainRail.draw();
     return;
   }
   $('.hello')?.remove();
@@ -497,6 +581,7 @@ function renderMain() {
   $('#notes-btn').hidden = !count;
   $('#notes-btn').textContent = tr('sideCount', { n: count });
   renderMargin();
+  mainRail.draw();
 }
 
 function renderMargin() {
@@ -576,9 +661,11 @@ function renderPanel() {
     $('.quote', panel).textContent = thread.anchor.quote;
     panel.append(sideComposer.el);
     watchPanelEnd($('.panel-scroll', panel), $('.panel-thread', panel));
+    panelRail.watch($('.panel-scroll', panel), $('.panel-thread', panel));
   }
   renderThread($('.panel-thread', panel), thread);
   sideComposer.setBusy(isBusy(thread));
+  panelRail.draw();
   markActive();
 }
 
@@ -600,14 +687,13 @@ function keepReadingPlace(change) {
 }
 
 function showAnchor(id) {
-  const mark = $(`mark[data-thread="${id}"]`);
-  mark?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  goTo(document, id);
 }
 
 // ---------- Asking about a selection ----------
 const asker = $('#asker');
 asker.innerHTML = `<form><textarea rows="1" data-i18n-placeholder="askHere" data-i18n-label="askLabel"></textarea><button class="send" data-i18n-label="send">${ICONS.send}</button></form>
-  <div class="quick"><button data-i18n="quick1"></button><button data-i18n="quick2"></button><button data-i18n="quick3"></button><button class="model-btn"></button></div>`;
+  <div class="quick"><button class="mark-btn" data-color="highlight"></button><button data-i18n="quick1"></button><button data-i18n="quick2"></button><button data-i18n="quick3"></button><button class="model-btn"></button></div>`;
 const askInput = $('textarea', asker);
 
 function showAsker() {
@@ -625,6 +711,7 @@ function showAsker() {
   const messageId = body.closest('.msg').dataset.id;
   const parent = Object.values(state.session.threads).find((t) => t.messages.some((m) => m.id === messageId));
   state.pending = { parent: parent.id, messageId, ...offsets };
+  $('.mark-btn', asker).textContent = tr(highlightAround(state.pending) ? 'unhighlight' : 'highlight');
 
   asker.hidden = false;
   refreshAskerModel();
@@ -652,6 +739,38 @@ const askSide = attempt(async (text) => {
   if (matchMedia('(hover: hover)').matches) sideComposer.input.focus({ preventScroll: true });
 });
 
+const highlightAround = ({ messageId, start, end }) => highlightsOn(messageId).find((h) => h.start <= start && h.end >= end);
+
+/** Highlights the selection, or removes the highlight it is in. */
+const toggleHighlight = attempt(async () => {
+  const { messageId, ...selection } = state.pending;
+  const path = `/sessions/${state.session.id}/highlights`;
+  const old = highlightAround(state.pending);
+  let session;
+  if (old) session = await api('DELETE', `${path}/${old.id}`);
+  else {
+    // One that is partly selected grows instead of getting a second one on top
+    const touched = [selection, ...highlightsOn(messageId).filter((h) => h.start <= selection.end && h.end >= selection.start)];
+    const start = Math.min(...touched.map((h) => h.start)), end = Math.max(...touched.map((h) => h.end));
+    const body = $(`.msg[data-id="${messageId}"] .body`);
+    session = await api('POST', path, { messageId, start, end, quote: textBetween(body, start, end) });
+  }
+  hideAsker();
+  getSelection().removeAllRanges();
+  adopt(session);
+});
+
+/** Opens the popup for a highlight that is already there. */
+function selectHighlight(mark) {
+  const marks = mark.closest('.body').querySelectorAll(`mark[data-highlight="${mark.dataset.highlight}"]`);
+  const range = document.createRange();
+  range.setStartBefore(marks[0]);
+  range.setEndAfter(marks[marks.length - 1]);
+  getSelection().removeAllRanges();
+  getSelection().addRange(range);
+  showAsker();
+}
+
 $('form', asker).addEventListener('submit', (e) => { e.preventDefault(); askSide(askInput.value); });
 askInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); askSide(askInput.value); } });
 askInput.addEventListener('input', () => { askInput.style.height = 'auto'; askInput.style.height = `${Math.min(askInput.scrollHeight, 160)}px`; });
@@ -666,7 +785,8 @@ $('.quick', asker).addEventListener('click', (e) => {
   if (b.classList.contains('model-btn')) {
     e.stopPropagation();
     modelMenu(b, sideChoice(), (c) => { setSideChoice(c); refreshAskerModel(); });
-  } else askSide(b.textContent);
+  } else if (b.classList.contains('mark-btn')) toggleHighlight();
+  else askSide(b.textContent);
 });
 
 document.addEventListener('pointerdown', (e) => {
@@ -791,6 +911,8 @@ function scheduleAnswer(messageId) {
     }
     dirty.clear();
     renderMargin();
+    mainRail.draw();
+    panelRail.draw();
   });
 }
 
@@ -904,7 +1026,10 @@ document.addEventListener('click', attempt(async (e) => {
   const b = e.target.closest('[data-act]');
   if (b) return actions[b.dataset.act]?.(b);
   const note = e.target.closest('.note, .list-note, mark[data-thread]');
-  if (!note || !getSelection().isCollapsed) return;
+  if (!getSelection().isCollapsed) return;
+  const highlight = !note && !e.target.closest('a') && e.target.closest('mark[data-highlight]');
+  if (highlight) return selectHighlight(highlight);
+  if (!note) return;
   openThread(note.dataset.thread);
   if (note.matches('.list-note')) showAnchor(note.dataset.thread);
 }));

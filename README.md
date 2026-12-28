@@ -24,6 +24,7 @@ You are reading a good explanation and one sentence doesn't click. Ask about it 
 
 - **Ask in place.** Select any passage and type, or tap *Explain it simply*, *Give an example* or *But why?* You don't have to wait for the answer to finish.
 - **Go as deep as you like.** Select text inside a side answer to open another level. Each level knows the ones above it.
+- **Highlight.** Mark a passage without asking anything. Side questions and highlights show up in color on the scrollbar; click one to go there.
 - **Learn by doing.** When trying something teaches more than reading, the answer includes a small interactive example.
 - **Work on real files.** Attach a folder to a chat: the AI reads your notes and code, writes examples into it, and you run them.
 - **Mix models.** Read an answer from ChatGPT and ask Claude about it, or the other way round.
@@ -140,7 +141,7 @@ There is no build step: `server/` is plain Node.js and `public/` is plain JavaSc
 
 ## Türkçe
 
-ButWhy, Claude veya ChatGPT'nin cevabını okurken takıldığın yeri seçip orada soru sormanı sağlar. Yan soru kendi dalında ilerler, ana sohbet bölünmez. Yan cevabın içinden de yeni bir yan soru açabilirsin.
+ButWhy, Claude veya ChatGPT'nin cevabını okurken takıldığın yeri seçip orada soru sormanı sağlar. Yan soru kendi dalında ilerler, ana sohbet bölünmez. Yan cevabın içinden de yeni bir yan soru açabilirsin. Seçtiğin yeri soru sormadan **Vurgula** ile işaretleyebilirsin. Yan sorular ve vurgular kaydırma çubuğunda renkli görünür, tıklayınca oraya gidersin.
 
 Soru kutusunun altındaki **Klasör bağla** ile bilgisayarındaki bir klasörü sohbete bağlayabilirsin. Yapay zekâ oradaki dosyaları okur, düzenler ve örnek kod yazar; kodu sen çalıştırırsın ya da **Terminal** düğmesiyle ona izin verirsin (varsayılan olarak kapalı, istersen her komutta sorar). Klasörde `AGENTS.md` veya `CLAUDE.md` varsa ona uyar. Klasördeki görseller cevabın içinde görünür, PDF'lerde arama yapılabilir (`poppler-utils` gerekir). Güncel bilgi gerektiğinde **Web'de ara** düğmesini açabilirsin.
 

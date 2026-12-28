@@ -41,8 +41,11 @@ export function rangeToOffsets(body, range) {
   return { start, end, quote: full.slice(start, end) };
 }
 
-/** Wraps the range in <mark>. With `only`, touches just that block. */
-export function applyMark(body, { id, color, start, end }, only) {
+/** The visible text between two positions. */
+export const textBetween = (body, start, end) => [...textNodes(body)].map((n) => n.data).join('').slice(start, end);
+
+/** Wraps the range in <mark>: of a side question, or a plain highlight. With `only`, touches just that block. */
+export function applyMark(body, { id, kind = 'thread', color, start, end }, only) {
   let pos = 0;
   const hits = [];
   for (const node of textNodes(body)) {
@@ -52,11 +55,11 @@ export function applyMark(body, { id, color, start, end }, only) {
     if (pos >= end) break;
   }
   for (const [node, from, to] of hits) {
-    if (node.parentElement.closest(`mark[data-thread="${id}"]`)) continue;
+    if (node.parentElement.closest(`mark[data-${kind}="${id}"]`)) continue;
     if (to < node.data.length) node.splitText(to);
     const part = from ? node.splitText(from) : node;
     const mark = document.createElement('mark');
-    mark.dataset.thread = id;
+    mark.dataset[kind] = id;
     mark.dataset.color = color;
     part.replaceWith(mark);
     mark.append(part);
@@ -64,7 +67,7 @@ export function applyMark(body, { id, color, start, end }, only) {
 }
 
 export function removeMarks(body, keep) {
-  for (const mark of body.querySelectorAll('mark[data-thread]')) {
-    if (!keep.has(mark.dataset.thread)) mark.replaceWith(...mark.childNodes);
+  for (const mark of body.querySelectorAll('mark[data-thread], mark[data-highlight]')) {
+    if (!keep.has(mark.dataset.thread ?? mark.dataset.highlight)) mark.replaceWith(...mark.childNodes);
   }
 }

@@ -94,6 +94,31 @@ test('deleting a side question deletes the ones inside it', async (t) => {
   assert.deepEqual(Object.keys(s.threads), ['main']);
 });
 
+test('highlights are saved, merge, and go away with their text', async (t) => {
+  const { dir, chat, settle } = await setup(t);
+  const s = await settle(() => chat.start(ask('one')));
+  const messageId = s.threads.main.messages[1].id;
+  const mark = (id, start, end) => chat.highlight(s.id, { messageId: id, start, end, quote: 'x' });
+  await mark(messageId, 0, 3);
+  await mark(messageId, 5, 6);
+  await mark(messageId, 0, 4);
+  assert.deepEqual(s.highlights.map((h) => [h.start, h.end]), [[5, 6], [0, 4]], 'a larger one replaces the one it covers');
+  await chat.removeHighlight(s.id, s.highlights[0].id);
+  await assert.rejects(chat.removeHighlight(s.id, 'nope'), { status: 404 });
+  await assert.rejects(mark(s.threads.main.messages[0].id, 0, 1), { status: 404 }, 'only answers');
+  await assert.rejects(mark(messageId, 4, 4), { code: 'bad_selection' });
+
+  const { threadId } = await settle(() => chat.branch(s.id, { ...ask('why?'), parent: 'main', messageId, start: 0, end: 6, quote: 'answer' }));
+  await mark(s.threads[threadId].messages[1].id, 0, 2);
+  const again = new Store(dir);
+  await again.load();
+  assert.equal(again.get(s.id).highlights.length, 2);
+  await chat.removeThread(s.id, threadId);
+  assert.deepEqual(s.highlights.map((h) => h.messageId), [messageId]);
+  await settle(() => chat.retry(s.id, messageId));
+  assert.deepEqual(s.highlights, []);
+});
+
 test('a folder belongs to the whole chat, and changing it starts from the text history', async (t) => {
   const { dir, chat, calls, settle } = await setup(t);
   const folder = await realpath(dir);

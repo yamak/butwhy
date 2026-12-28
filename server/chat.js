@@ -54,22 +54,36 @@ export class Chat {
   async branch(sessionId, input) {
     const session = this.session(sessionId);
     const parent = this.thread(session, input.parent);
-    const target = parent.messages.find((m) => m.id === input.messageId && m.role === 'assistant');
-    if (!target) throw new HttpError(404, 'not_found', 'Answer not found');
-    const { start, end, quote } = input;
-    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start
-      || typeof quote !== 'string' || !quote.trim() || quote.length > 20000) {
-      throw new HttpError(400, 'bad_selection', 'Invalid selection');
-    }
+    const anchor = this.#validAnchor(parent.messages, input);
     const ask = this.#validAsk(input);
     const color = (Math.max(-1, ...Object.values(session.threads).map((t) => t.color ?? -1)) + 1) % 5;
     const thread = {
       id: randomUUID(), parent: parent.id, color, createdAt: Date.now(),
-      anchor: { messageId: target.id, start, end, quote }, messages: [],
+      anchor, messages: [],
     };
     session.threads[thread.id] = thread;
     await this.#ask(session, thread, ask);
     return { session, threadId: thread.id };
+  }
+
+  /** Marks a passage without asking anything. It takes the place of the highlights it covers. */
+  async highlight(sessionId, input) {
+    const session = this.session(sessionId);
+    const anchor = this.#validAnchor(Object.values(session.threads).flatMap((t) => t.messages), input);
+    const covered = (h) => h.messageId === anchor.messageId && h.start >= anchor.start && h.end <= anchor.end;
+    session.highlights = (session.highlights ?? []).filter((h) => !covered(h));
+    session.highlights.push({ id: randomUUID(), createdAt: Date.now(), ...anchor });
+    await this.#save(session);
+    return session;
+  }
+
+  async removeHighlight(sessionId, id) {
+    const session = this.session(sessionId);
+    const left = (session.highlights ?? []).filter((h) => h.id !== id);
+    if (left.length === (session.highlights ?? []).length) throw new HttpError(404, 'not_found', 'Highlight not found');
+    session.highlights = left;
+    await this.#save(session);
+    return session;
   }
 
   async retry(sessionId, messageId) {
@@ -80,6 +94,7 @@ export class Chat {
     if (Object.values(session.threads).some((t) => t.anchor?.messageId === messageId)) {
       throw new HttpError(409, 'has_side_questions', 'This answer has side questions');
     }
+    session.highlights = session.highlights?.filter((h) => h.messageId !== messageId); // their text is about to go
     Object.assign(message, { text: '', status: 'streaming', error: null, ref: null, files: [], searches: [], commands: [] });
     await this.#save(session);
     this.#run(session, thread, message);
@@ -165,6 +180,8 @@ export class Chat {
       delete session.threads[id];
     };
     drop(threadId);
+    const kept = new Set(Object.values(session.threads).flatMap((t) => t.messages.map((m) => m.id)));
+    session.highlights = session.highlights?.filter((h) => kept.has(h.messageId));
     await this.#save(session);
     return session;
   }
@@ -216,6 +233,16 @@ export class Chat {
     changed();
     const state = ended === 'timeout' ? `Stopped after ${limit} seconds` : ended ? 'Stopped' : `Exit code ${exitCode}`;
     return `${state}\n${output || '(no output)'}`;
+  }
+
+  /** A selected passage of one of these messages. */
+  #validAnchor(messages, { messageId, start, end, quote }) {
+    if (!messages.some((m) => m.id === messageId && m.role === 'assistant')) throw new HttpError(404, 'not_found', 'Answer not found');
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start
+      || typeof quote !== 'string' || !quote.trim() || quote.length > 20000) {
+      throw new HttpError(400, 'bad_selection', 'Invalid selection');
+    }
+    return { messageId, start, end, quote };
   }
 
   #validAsk({ text, provider, model }) {
