@@ -114,6 +114,25 @@ export class Chat {
     return session;
   }
 
+  /** Puts the chat in a group; null takes it out. A group exists as long as a chat is in it. */
+  async setGroup(sessionId, name) {
+    const session = this.session(sessionId);
+    session.group = name === null ? null : this.#validGroup(name);
+    await this.#save(session);
+    return session;
+  }
+
+  /** Renames a group. With null as the new name the group goes away and its chats stay. */
+  async renameGroup(from, to) {
+    const group = to === null ? null : this.#validGroup(to);
+    const inside = this.store.list().filter((s) => s.group !== null && s.group === from).map((s) => this.store.get(s.id));
+    if (!inside.length) throw new HttpError(404, 'not_found', 'Group not found');
+    for (const session of inside) session.group = group;
+    await Promise.all(inside.map((session) => this.store.save(session)));
+    this.emit({ type: 'sessions' });
+    return { group };
+  }
+
   async imports() {
     return (await listImports()).map(({ file, ...item }) => ({ ...item, imported: !!this.store.get(item.id) }));
   }
@@ -200,6 +219,12 @@ export class Chat {
   }
 
   #abortAll(thread) { for (const m of thread.messages) this.#runs.get(m.id)?.abort(); }
+
+  #validGroup(name) {
+    const clean = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ').slice(0, 60).trim() : '';
+    if (!clean) throw new HttpError(400, 'empty', 'The group name is empty');
+    return clean;
+  }
 
   #validTerminal(mode) {
     if (!['off', 'ask', 'auto'].includes(mode)) throw new HttpError(400, 'bad_request', 'Invalid terminal setting');

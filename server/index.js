@@ -94,12 +94,14 @@ export async function start({ port, dataDir, providers }) {
     ['GET', /^\/api\/imports$/, () => chat.imports()],
     ['POST', /^\/api\/imports$/, (_, { id }) => chat.import(id)],
     ['GET', /^\/api\/sessions$/, () => store.list()],
+    ['POST', /^\/api\/groups$/, (_, { from, to }) => chat.renameGroup(from, to)],
     ['GET', /^\/api\/providers$/, async () => Object.fromEntries(
       await Promise.all(Object.values(providers).map(async (p) => [p.id, await p.status()])),
     )],
     ['POST', /^\/api\/sessions$/, (_, body) => chat.start(body)],
     ['GET', /^\/api\/sessions\/([\w-]+)$/, ([id]) => chat.session(id)],
     ['PATCH', /^\/api\/sessions\/([\w-]+)$/, ([id], body) => ('folder' in body ? chat.setFolder(id, body.folder) : 'web' in body ? chat.setWeb(id, body.web)
+      : 'group' in body ? chat.setGroup(id, body.group)
       : 'terminal' in body ? chat.setTerminal(id, body.terminal) : chat.rename(id, body.title))],
     ['DELETE', /^\/api\/sessions\/([\w-]+)$/, async ([id]) => { await chat.removeSession(id); return {}; }],
     ['POST', /^\/api\/sessions\/([\w-]+)\/threads$/, ([id], body) => chat.branch(id, body)],

@@ -119,6 +119,23 @@ test('highlights are saved, merge, and go away with their text', async (t) => {
   assert.deepEqual(s.highlights, []);
 });
 
+test('groups are renamed and removed without touching their chats', async (t) => {
+  const { dir, store, chat, settle } = await setup(t);
+  const [a, b, c] = [await settle(() => chat.start(ask('a'))), await settle(() => chat.start(ask('b'))), await settle(() => chat.start(ask('c')))];
+  await chat.setGroup(a.id, '  Physics   notes ');
+  await chat.setGroup(b.id, 'Physics notes');
+  await assert.rejects(chat.setGroup(c.id, '  '), { code: 'empty' });
+  await chat.renameGroup('Physics notes', 'Physics');
+  assert.deepEqual([a, b, c].map((s) => s.group ?? null), ['Physics', 'Physics', null]);
+  await assert.rejects(chat.renameGroup('nope', 'x'), { status: 404 });
+  await assert.rejects(chat.renameGroup(null, 'x'), { status: 404 }, 'chats without a group are not a group');
+  await chat.renameGroup('Physics', null);
+  const again = new Store(dir);
+  await again.load();
+  assert.deepEqual(again.list().map((s) => s.group), [null, null, null]);
+  assert.equal(store.list().length, 3);
+});
+
 test('a folder belongs to the whole chat, and changing it starts from the text history', async (t) => {
   const { dir, chat, calls, settle } = await setup(t);
   const folder = await realpath(dir);

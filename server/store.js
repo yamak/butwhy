@@ -31,7 +31,7 @@ export class Store {
     return [...this.#sessions.values()]
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .map((s) => ({
-        id: s.id, title: s.title, updatedAt: s.updatedAt, provider: s.provider, folder: s.folder ?? null,
+        id: s.id, title: s.title, updatedAt: s.updatedAt, provider: s.provider, folder: s.folder ?? null, group: s.group ?? null,
         sideCount: Object.keys(s.threads).length - 1,
       }));
   }

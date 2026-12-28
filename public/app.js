@@ -14,6 +14,8 @@ const ICONS = {
   send: svg('<path d="M10 16V4.5M5 9.2l5-4.9 5 4.9"/>'),
   stop: svg('<rect x="6" y="6" width="8" height="8" rx="1.5" fill="currentColor"/>'),
   close: svg('<path d="m5.5 5.5 9 9m0-9-9 9"/>'),
+  pencil: svg('<path d="M4.5 15.5 5.3 12l7.6-7.6a1.4 1.4 0 0 1 2 0l.7.7a1.4 1.4 0 0 1 0 2L8 14.7Z"/>'),
+  more: svg('<path d="M5 10h.01M10 10h.01M15 10h.01" stroke-width="2.4"/>'),
   trash: svg('<path d="M4 6h12M8 6V4.2h4V6m-6.5 0 .7 9.8h7.6l.7-9.8"/>'),
   copy: svg('<rect x="7" y="7" width="9" height="9" rx="2"/><path d="M4.5 13V6A1.5 1.5 0 0 1 6 4.5h7"/>'),
   retry: svg('<path d="M15.5 10a5.5 5.5 0 1 1-1.7-4M14.5 3v3.3h-3.3"/>'),
@@ -42,6 +44,7 @@ const state = {
   terminal: 'off',     // the same for running commands
   web: false,          // web search in a chat that has not started yet
   folderHint: null,    // { path, count }: older chats found for a folder that was just attached
+  dragging: null,      // id of the chat being dragged in the list
   pending: null,       // the selection in the ask popup
 };
 
@@ -808,21 +811,166 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- Chat list ----------
+const sameName = (a, b) => a.toLocaleLowerCase(lang) === b.toLocaleLowerCase(lang);
+const groupNames = () => [...new Set(state.sessions.map((s) => s.group).filter(Boolean))].sort((a, b) => a.localeCompare(b, lang, { numeric: true }));
+
 function renderSessions() {
+  // A name is being typed or a chat is being dragged; the list is drawn again afterwards
+  if (state.dragging || $('#sessions .rename')) return;
   const q = $('#filter').value.trim().toLocaleLowerCase(lang);
-  const list = state.sessions.filter((s) => s.title.toLocaleLowerCase(lang).includes(q));
-  const day = new Date().setHours(0, 0, 0, 0);
-  const group = (t) => (t >= day ? tr('today') : t >= day - 864e5 ? tr('yesterday') : t >= day - 6 * 864e5 ? tr('thisWeek') : tr('older'));
-  let last = '';
-  $('#sessions').innerHTML = list.map((s) => {
-    const g = group(s.updatedAt);
-    const head = g === last ? '' : `<h3>${g}</h3>`;
-    last = g;
-    return `${head}<div class="session${s.id === state.session?.id ? ' on' : ''}"><a href="#${s.id}"${s.id === state.session?.id ? ' aria-current="page"' : ''}>
+  const list = state.sessions.filter((s) => `${s.title}\n${s.group ?? ''}`.toLocaleLowerCase(lang).includes(q));
+  const row = (s) => {
+    const on = s.id === state.session?.id;
+    return `<div class="session${on ? ' on' : ''}"><a href="#${s.id}"${on ? ' aria-current="page"' : ''}>
       <span>${esc(s.title)}</span>${s.sideCount ? `<small title="${esc(tr('sideCount', { n: s.sideCount }))}">${s.sideCount}</small>` : ''}</a>
-      <button class="icon-btn confirm" data-act="delete-session" data-id="${s.id}" aria-label="${esc(tr('deleteChat', { title: s.title }))}">${ICONS.trash}</button></div>`;
-  }).join('') || `<p class="none">${esc(q ? tr('noMatch') : tr('noChats'))}</p>`;
+      <button class="icon-btn" data-act="session-menu" data-id="${s.id}" aria-haspopup="menu" aria-label="${esc(tr('chatMenu', { title: s.title }))}">${ICONS.more}</button></div>`;
+  };
+  const closed = store.get('closedGroups', []);
+  const groups = groupNames().map((name) => {
+    const inside = list.filter((s) => s.group === name);
+    if (!inside.length) return '';
+    const open = !!q || !closed.includes(name);
+    return `<section class="group${open ? ' open' : ''}" data-group="${esc(name)}"><div class="group-head">
+      <button class="group-name" data-act="toggle-group" aria-expanded="${open}">${ICONS.down}<span>${esc(name)}</span><small>${inside.length}</small></button>
+      <button class="icon-btn" data-act="rename-group" aria-label="${esc(`${tr('rename')}: ${name}`)}" title="${esc(tr('rename'))}">${ICONS.pencil}</button>
+      <button class="icon-btn confirm" data-act="delete-group" aria-label="${esc(`${tr('deleteGroup')}: ${name}`)}" title="${esc(tr('deleteGroup'))}">${ICONS.trash}</button></div>
+      ${open ? inside.map(row).join('') : ''}</section>`;
+  }).join('');
+
+  const day = new Date().setHours(0, 0, 0, 0);
+  const age = (t) => (t >= day ? tr('today') : t >= day - 864e5 ? tr('yesterday') : t >= day - 6 * 864e5 ? tr('thisWeek') : tr('older'));
+  let last = '';
+  const rest = list.filter((s) => !s.group).map((s) => {
+    const head = age(s.updatedAt) === last ? '' : `<h3>${last = age(s.updatedAt)}</h3>`;
+    return head + row(s);
+  }).join('');
+  $('#sessions').innerHTML = list.length ? `${groups}<div class="ungrouped" data-group="">${rest}</div>` : `<p class="none">${esc(q ? tr('noMatch') : tr('noChats'))}</p>`;
 }
+
+const moveToGroup = attempt(async (id, name) => {
+  const typed = name?.trim().replace(/\s+/g, ' ');
+  const group = typed ? groupNames().find((g) => sameName(g, typed)) ?? typed : null;
+  const item = state.sessions.find((s) => s.id === id);
+  if (!item || item.group === group) return;
+  item.group = (await api('PATCH', `/sessions/${id}`, { group })).group;
+  if (group) store.set('closedGroups', store.get('closedGroups', []).filter((g) => g !== item.group)); // show where it went
+  renderSessions();
+});
+
+function sessionMenu(button) {
+  closeMenu();
+  const item = state.sessions.find((s) => s.id === button.dataset.id);
+  const menu = document.createElement('div');
+  menu.className = 'menu session-menu';
+  const option = (name, label) => {
+    const on = (item.group ?? '') === name;
+    return `<button data-to="${esc(name)}" aria-pressed="${on}"><span>${esc(label)}</span>${on ? ICONS.check : ''}</button>`;
+  };
+  const names = groupNames();
+  menu.innerHTML = `<button data-do="rename"><span>${esc(tr('rename'))}</span></button>
+    <div class="menu-head">${esc(tr('moveTo'))}</div>
+    ${names.map((name) => option(name, name)).join('')}${names.length ? option('', tr('noGroup')) : ''}
+    <form><input placeholder="${esc(tr('newGroup'))}" aria-label="${esc(tr('newGroup'))}" maxlength="60" spellcheck="false"></form>
+    <button class="danger" data-do="delete"><span>${esc(tr('delete'))}</span></button>`;
+  document.body.append(menu);
+  placeMenu(menu, button);
+  menu.addEventListener('click', attempt(async (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.do === 'delete' && !b.classList.contains('sure')) {
+      b.classList.add('sure');
+      b.firstElementChild.textContent = tr('deleteSure');
+      return;
+    }
+    closeMenu();
+    if (b.dataset.do === 'delete') await deleteSession(item.id);
+    else if (b.dataset.do === 'rename') {
+      // The list may have been drawn again since the menu opened
+      const row = $(`#sessions [data-id="${item.id}"]`)?.closest('.session');
+      if (row) renameInList(row, item.title, tr('title'), 120, (title) => renameSession(item.id, title));
+    } else moveToGroup(item.id, b.dataset.to || null);
+  }));
+  $('form', menu).addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = $('input', menu).value;
+    if (!name.trim()) return;
+    closeMenu();
+    moveToGroup(item.id, name);
+  });
+  $('button', menu).focus();
+}
+
+async function renameSession(id, title) {
+  const renamed = await api('PATCH', `/sessions/${id}`, { title });
+  const listed = state.sessions.find((s) => s.id === id);
+  if (listed) listed.title = renamed.title;
+  if (state.session?.id === id) { state.session.title = renamed.title; renderMain(); }
+}
+
+async function deleteSession(id) {
+  await api('DELETE', `/sessions/${id}`);
+  localStorage.removeItem(`scroll:${id}`);
+  localStorage.removeItem(`open:${id}`);
+  if (state.session?.id === id) actions.new();
+}
+
+/** Renames a group, or takes it apart when `to` is null. */
+async function changeGroup(from, to) {
+  const target = to && (groupNames().find((g) => g !== from && sameName(g, to)) ?? to);
+  const { group } = await api('POST', '/groups', { from, to: target });
+  for (const s of state.sessions) if (s.group === from) s.group = group;
+  const closed = store.get('closedGroups', []);
+  if (closed.includes(from)) store.set('closedGroups', [...closed.filter((g) => g !== from), ...(group ? [group] : [])]);
+}
+
+/** Turns a row of the list into a text field. Enter or leaving it saves, Escape does not. */
+function renameInList(row, value, label, maxLength, save) {
+  const input = document.createElement('input');
+  Object.assign(input, { className: 'rename', value, maxLength, spellcheck: false, ariaLabel: label });
+  row.replaceChildren(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = attempt(async (keep) => {
+    if (done) return;
+    done = true;
+    const next = input.value.trim();
+    input.remove();
+    try { if (keep && next && next !== value) await save(next); } finally { renderSessions(); }
+  });
+  input.addEventListener('blur', () => finish(true));
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && !e.isComposing) finish(true);
+    if (e.key === 'Escape') finish(false);
+  });
+}
+
+// Chats can also be dragged into a group, or out of one
+const chatList = $('#sessions');
+const dropZone = (e) => (state.dragging ? e.target.closest?.('[data-group]') : null);
+const markDrop = (zone) => chatList.querySelectorAll('[data-group]').forEach((el) => el.classList.toggle('drop', el === zone));
+chatList.addEventListener('dragstart', (e) => {
+  const link = e.target.closest?.('.session a');
+  if (!link) return;
+  state.dragging = link.hash.slice(1);
+  e.dataTransfer.effectAllowed = 'move';
+});
+chatList.addEventListener('dragover', (e) => {
+  const zone = dropZone(e);
+  markDrop(zone);
+  if (zone) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }
+});
+chatList.addEventListener('dragleave', (e) => { if (!chatList.contains(e.relatedTarget)) markDrop(null); });
+chatList.addEventListener('drop', (e) => {
+  const zone = dropZone(e);
+  if (!zone) return;
+  e.preventDefault();
+  const id = state.dragging;
+  state.dragging = null;
+  moveToGroup(id, zone.dataset.group || null);
+});
+chatList.addEventListener('dragend', () => { state.dragging = null; markDrop(null); renderSessions(); });
 
 function renderAccounts() {
   $('#accounts').innerHTML = Object.entries(PROVIDER).map(([id, name]) => {
@@ -1008,13 +1156,22 @@ const actions = {
     openThread(parent === 'main' ? null : parent);
     adopt(session);
   },
-  async 'delete-session'(b) {
+  'session-menu': (b) => sessionMenu(b),
+  'toggle-group'(b) {
+    const { group } = b.closest('.group').dataset;
+    const closed = store.get('closedGroups', []);
+    store.set('closedGroups', closed.includes(group) ? closed.filter((g) => g !== group) : [...closed, group]);
+    renderSessions();
+    $(`#sessions [data-group="${CSS.escape(group)}"] .group-name`)?.focus();
+  },
+  'rename-group'(b) {
+    const { group } = b.closest('.group').dataset;
+    renameInList(b.closest('.group-head'), group, tr('groupName'), 60, (name) => changeGroup(group, name));
+  },
+  async 'delete-group'(b) {
     if (!confirmed(b)) return;
-    const { id } = b.dataset;
-    await api('DELETE', `/sessions/${id}`);
-    localStorage.removeItem(`scroll:${id}`);
-    localStorage.removeItem(`open:${id}`);
-    if (state.session?.id === id) actions.new();
+    await changeGroup(b.closest('.group').dataset.group, null);
+    renderSessions();
   },
   async retry(b) { adopt(await api('POST', `/sessions/${state.session.id}/messages/${findMessage(b).id}/retry`)); },
   async copy(b) { await navigator.clipboard.writeText(findMessage(b).text); flash(b); },

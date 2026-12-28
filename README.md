@@ -29,6 +29,7 @@ You are reading a good explanation and one sentence doesn't click. Ask about it 
 - **Work on real files.** Attach a folder to a chat: the AI reads your notes and code, writes examples into it, and you run them.
 - **Mix models.** Read an answer from ChatGPT and ask Claude about it, or the other way round.
 - **Pick up where you left off.** Highlights, side questions and your reading position are still there tomorrow.
+- **Keep chats in order.** Rename them and collect them in groups; drag a chat onto a group to move it.
 - **Read comfortably.** Math, code and tables, light and dark themes, English and Turkish.
 
 <img src="docs/ask.png" alt="A selected phrase with a small popup asking: But why only the odd ones?">
@@ -145,7 +146,7 @@ ButWhy, Claude veya ChatGPT'nin cevabını okurken takıldığın yeri seçip or
 
 Soru kutusunun altındaki **Klasör bağla** ile bilgisayarındaki bir klasörü sohbete bağlayabilirsin. Yapay zekâ oradaki dosyaları okur, düzenler ve örnek kod yazar; kodu sen çalıştırırsın ya da **Terminal** düğmesiyle ona izin verirsin (varsayılan olarak kapalı, istersen her komutta sorar). Klasörde `AGENTS.md` veya `CLAUDE.md` varsa ona uyar. Klasördeki görseller cevabın içinde görünür, PDF'lerde arama yapılabilir (`poppler-utils` gerekir). Güncel bilgi gerektiğinde **Web'de ara** düğmesini açabilirsin.
 
-Sohbet listesinin altındaki **Claude Code veya Codex'ten taşı** ile bu bilgisayardaki eski sohbetlerini kopyalayıp kaldığın yerden devam edebilirsin.
+Sohbet listesinin altındaki **Claude Code veya Codex'ten taşı** ile bu bilgisayardaki eski sohbetlerini kopyalayıp kaldığın yerden devam edebilirsin. Listede bir sohbetin **⋯** menüsünden adını değiştirebilir, onu bir gruba taşıyabilir ya da sürükleyip gruba bırakabilirsin.
 
 Node.js 22+ ile `claude` veya `codex` komutlarından birinde oturum açık olmalı. Ardından:
 
