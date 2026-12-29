@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { Store } from './store.js';
 import { Chat } from './chat.js';
 import { HttpError } from './errors.js';
+import { Limits } from './limits.js';
 import { listFolders } from './files.js';
 import { createClaude } from './providers/claude.js';
 import { createCodex } from './providers/codex.js';
@@ -86,7 +87,8 @@ export async function start({ port, dataDir, providers }) {
     const line = `data: ${JSON.stringify(event)}\n\n`;
     for (const res of clients) res.write(line);
   };
-  const chat = new Chat({ store, providers, emit });
+  const limits = new Limits({ providers, emit });
+  const chat = new Chat({ store, providers, emit, onLimits: (id, windows) => limits.note(id, windows) });
 
   const routes = [
     ['GET', /^\/api\/app$/, () => ({ name: 'butwhy', version: VERSION })],
@@ -94,6 +96,7 @@ export async function start({ port, dataDir, providers }) {
     ['GET', /^\/api\/imports$/, () => chat.imports()],
     ['POST', /^\/api\/imports$/, (_, { id }) => chat.import(id)],
     ['GET', /^\/api\/sessions$/, () => store.list()],
+    ['GET', /^\/api\/limits$/, () => limits.all()],
     ['POST', /^\/api\/groups$/, (_, { from, to }) => chat.renameGroup(from, to)],
     ['GET', /^\/api\/providers$/, async () => Object.fromEntries(
       await Promise.all(Object.values(providers).map(async (p) => [p.id, await p.status()])),

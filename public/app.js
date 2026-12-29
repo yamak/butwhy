@@ -39,7 +39,8 @@ const state = {
   sessions: [], providers: null, session: null,
   open: null,          // id of the open side thread, 'list' or null
   choice: store.get('choice', { provider: 'claude', model: '' }),
-  sideChoice: null,    // null: same model as the main thread
+  sideChoice: null,    // null: same model and thinking level as the main thread
+  limits: {},          // provider -> { windows, at }
   folder: null,        // attached folder of a chat that has not started yet
   terminal: 'off',     // the same for running commands
   web: false,          // web search in a chat that has not started yet
@@ -83,6 +84,11 @@ function modelLabel({ provider, model }) {
   const known = state.providers?.[provider]?.models ?? [];
   return labelOf(known.find((m) => m.id === model)) ?? (model || PROVIDER[provider]);
 }
+const modelOf = ({ provider, model }) => state.providers?.[provider]?.models.find((m) => m.id === model);
+/** Drops a thinking level the chosen model does not have. */
+const withEffort = (choice) => ({ ...choice, effort: modelOf(choice)?.efforts?.includes(choice.effort) ? choice.effort : '' });
+const effortName = (effort) => (effort ? ` · ${effort}` : ''); // the tools' own names, in every language
+const choiceLabel = (choice) => modelLabel(choice) + effortName(choice.effort);
 const labelOf = (m) => m && (m.label ?? tr('claudeDefault'));
 
 /** Why a provider can't be used, in words. */
@@ -97,7 +103,8 @@ function problem(id) {
 /** Falls back to the first available model when the saved choice is gone. */
 function normalizeChoice(choice) {
   const valid = (c) => state.providers?.[c.provider]?.models.some((m) => m.id === c.model);
-  if (!state.providers || valid(choice)) return choice;
+  if (!state.providers) return choice;
+  if (valid(choice)) return withEffort(choice);
   const provider = [choice.provider, ...Object.keys(PROVIDER)].find((p) => state.providers[p]?.ready);
   return provider ? { provider, model: state.providers[provider].models[0].id } : choice;
 }
@@ -105,34 +112,61 @@ function normalizeChoice(choice) {
 function modelMenu(button, current, onPick) {
   closeMenu();
   const menu = document.createElement('div');
-  menu.className = 'menu';
-  menu.setAttribute('role', 'menu');
-  menu.innerHTML = Object.entries(PROVIDER).map(([id, name]) => {
-    const p = state.providers?.[id];
-    const items = p?.ready
-      ? p.models.map((m) => {
-        const on = current.provider === id && current.model === m.id;
-        return `<button role="menuitemradio" aria-checked="${on}" data-provider="${id}" data-model="${esc(m.id)}">${esc(labelOf(m))}${on ? ICONS.check : ''}</button>`;
-      }).join('')
-      : `<p>${esc(problem(id))}</p>`;
-    return `<div class="menu-head">${name}</div>${items}`;
-  }).join('');
+  menu.className = 'menu model-menu';
+  const draw = () => {
+    const list = Object.entries(PROVIDER).map(([id, name]) => {
+      const p = state.providers?.[id];
+      const items = p?.ready
+        ? p.models.map((m) => {
+          const on = current.provider === id && current.model === m.id;
+          return `<button aria-pressed="${on}" data-provider="${id}" data-model="${esc(m.id)}">${esc(labelOf(m))}${on ? ICONS.check : ''}</button>`;
+        }).join('')
+        : `<p>${esc(problem(id))}</p>`;
+      return `<div class="menu-head">${name}</div>${items}`;
+    }).join('');
+    const efforts = modelOf(current)?.efforts ?? [];
+    menu.innerHTML = list + (efforts.length > 1 ? `<div class="effort"><div class="effort-head"><span>${esc(tr('effort'))}</span><output></output></div>
+      <div class="slider"><span>${'<i></i>'.repeat(efforts.length)}</span><input type="range" min="0" max="${efforts.length - 1}" step="1" aria-label="${esc(tr('effort'))}"></div>
+      <div class="effort-ends"><span>${esc(tr('effortFast'))}</span><button data-act="default-effort">${esc(tr('effortReset'))}</button><span>${esc(tr('effortDeep'))}</span></div>
+      <p>${esc(tr('effortHint'))}</p></div>` : '');
+    showEffort();
+  };
+  /** Moves the slider without drawing it again, which would interrupt dragging. */
+  const showEffort = () => {
+    const slider = $('.effort input', menu);
+    if (!slider) return;
+    const { efforts, defaultEffort } = modelOf(current);
+    const at = Math.max(0, efforts.indexOf(current.effort || defaultEffort));
+    const level = efforts[at];
+    const name = current.effort ? level : efforts.includes(defaultEffort) ? tr('effortDefaultIs', { level }) : tr('effortDefault');
+    slider.value = at;
+    slider.setAttribute('aria-valuetext', name);
+    slider.parentElement.style.setProperty('--at', at / (efforts.length - 1));
+    $('.effort output', menu).textContent = name;
+    $('[data-act="default-effort"]', menu).style.visibility = current.effort ? '' : 'hidden';
+  };
+  const setEffort = (effort) => { current = { ...current, effort }; onPick(current); showEffort(); };
+  draw();
   document.body.append(menu);
   placeMenu(menu, button);
   menu.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    onPick({ provider: b.dataset.provider, model: b.dataset.model });
+    if (b.dataset.act) { setEffort(''); $('.effort input', menu).focus(); return; }
+    onPick(withEffort({ ...current, provider: b.dataset.provider, model: b.dataset.model }));
     closeMenu();
     button.focus();
   });
+  menu.addEventListener('input', (e) => setEffort(modelOf(current).efforts[e.target.value]));
   menu.addEventListener('keydown', (e) => {
+    if (e.target.matches('input')) return; // the arrows move the slider
     const all = [...menu.querySelectorAll('button')];
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (step) { e.preventDefault(); all.at((all.indexOf(document.activeElement) + step) % all.length)?.focus(); }
   });
-  ($('[aria-checked="true"]', menu) ?? $('button', menu))?.focus();
+  ($('[aria-pressed="true"]', menu) ?? $('button', menu))?.focus();
 }
+
 const closeMenu = () => $('.menu')?.remove();
 
 function placeMenu(menu, button) {
@@ -272,15 +306,15 @@ function createComposer({ placeholder, choice, setChoice, onSend, onStop, withTo
   const el = document.createElement('form');
   el.className = 'composer';
   el.innerHTML = `<textarea rows="1"></textarea>
-    <div class="composer-bar"><div class="composer-options"><button type="button" class="model-btn pick-model"></button>${withTools ? '<button type="button" class="model-btn pick-folder"></button><button type="button" class="model-btn pick-web"></button><button type="button" class="model-btn pick-terminal"></button>' : ''}</div><button class="send"></button></div>`;
+    <div class="composer-bar"><div class="composer-options">${withTools ? '<button type="button" class="model-btn pick-folder"></button><button type="button" class="model-btn pick-web"></button><button type="button" class="model-btn pick-terminal"></button>' : ''}</div><button type="button" class="model-btn pick-model"></button><button class="send"></button></div>`;
   const input = $('textarea', el), model = $('.pick-model', el), folder = $('.pick-folder', el), web = $('.pick-web', el), terminal = $('.pick-terminal', el), send = $('.send', el);
   let busy = false;
   const fit = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 260)}px`; };
   const refresh = () => {
     input.placeholder = placeholder();
     input.setAttribute('aria-label', placeholder());
-    model.innerHTML = `<span class="dot ${choice().provider}"></span>${esc(modelLabel(choice()))}${ICONS.down}`;
-    model.setAttribute('aria-label', tr('model', { name: modelLabel(choice()) }));
+    model.innerHTML = `<span class="dot ${choice().provider}"></span>${esc(choiceLabel(choice()))}${ICONS.down}`;
+    model.setAttribute('aria-label', tr('model', { name: choiceLabel(choice()) }));
     if (folder) {
       const path = currentFolder();
       folder.innerHTML = `${ICONS.folder}<span>${esc(path ? baseName(path) : tr('attachFolder'))}</span>`;
@@ -355,7 +389,7 @@ const sideComposer = createComposer({
     scrollToLastQuestion($('.panel-scroll'), $('.panel-scroll'));
   },
 });
-function refreshComposers() { mainComposer.refresh(); sideComposer.refresh(); renderFolderHint(); }
+function refreshComposers() { mainComposer.refresh(); sideComposer.refresh(); renderFolderHint(); renderLimitHint(); }
 
 const stopThread = attempt(async (threadId) => {
   const m = state.session?.threads[threadId]?.messages.at(-1);
@@ -413,7 +447,7 @@ function renderAnswer(el, m, isLast) {
   }
   const note = m.status === 'error' ? `<p class="error">${esc(tr('failed', { error: m.error }))}</p>`
     : m.status === 'stopped' ? `<p class="stopped">${esc(tr('stopped'))}</p>` : '';
-  foot.innerHTML = `${note}${files}<div class="tools"><span class="by"><span class="dot ${m.provider}"></span>${esc(m.modelName ?? PROVIDER[m.provider])}</span>
+  foot.innerHTML = `${note}${files}<div class="tools"><span class="by"><span class="dot ${m.provider}"></span>${esc((m.modelName ?? PROVIDER[m.provider]) + effortName(m.effort))}</span>
     ${m.text ? `<button class="icon-btn" data-act="copy" aria-label="${esc(tr('copyAnswer'))}" title="${esc(tr('copy'))}">${ICONS.copy}</button>` : ''}
     ${isLast && !threads.length ? `<button class="icon-btn" data-act="retry" aria-label="${esc(tr('retry'))}" title="${esc(tr('retry'))}">${ICONS.retry}</button>` : ''}</div>`;
 }
@@ -728,7 +762,7 @@ function showAsker() {
 }
 function hideAsker() { asker.hidden = true; state.pending = null; CSS.highlights?.delete('pending'); }
 function refreshAskerModel() {
-  $('.model-btn', asker).innerHTML = `<span class="dot ${sideChoice().provider}"></span>${esc(modelLabel(sideChoice()))}${ICONS.down}`;
+  $('.model-btn', asker).innerHTML = `<span class="dot ${sideChoice().provider}"></span>${esc(choiceLabel(sideChoice()))}${ICONS.down}`;
 }
 
 const askSide = attempt(async (text) => {
@@ -801,7 +835,7 @@ document.addEventListener('keyup', (e) => { if (e.shiftKey && e.key.startsWith('
 // With text selected, typing goes straight into the question
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    if ($('#imports').open) return; // the browser closes it
+    if ($('dialog[open]')) return; // the browser closes it
     if ($('.menu')) closeMenu();
     else if (!asker.hidden) hideAsker();
     else if (state.open) openThread(null);
@@ -972,12 +1006,77 @@ chatList.addEventListener('drop', (e) => {
 });
 chatList.addEventListener('dragend', () => { state.dragging = null; markDrop(null); renderSessions(); });
 
+// ---------- Status and limits ----------
+const HIGH = 80, NEARLY_FULL = 95;
+/** The limits of a provider as they are now; one whose time has passed has started over. */
+const windowsOf = (id) => (state.limits[id]?.windows ?? []).map((w) => (w.resetsAt && w.resetsAt <= Date.now() ? { ...w, used: 0, resetsAt: null } : w))
+  .sort((a, b) => a.minutes - b.minutes);
+const limitName = ({ minutes, scope }) => (minutes === 10080 ? tr('limitWeek') : minutes % 1440 ? tr('limitHours', { n: Math.round(minutes / 60) }) : tr('limitDays', { n: minutes / 1440 })) + (scope ? ` (${scope})` : '');
+const meter = (used) => `<span class="meter${used >= NEARLY_FULL ? ' full' : used >= HIGH ? ' high' : ''}"><i style="width:${used}%"></i></span>`;
+const clock = (t) => new Intl.DateTimeFormat(lang, {
+  ...(new Date(t).toDateString() !== new Date().toDateString() && { weekday: 'long', day: 'numeric', month: 'long' }), hour: 'numeric', minute: '2-digit',
+}).format(t);
+
 function renderAccounts() {
   $('#accounts').innerHTML = Object.entries(PROVIDER).map(([id, name]) => {
     const p = state.providers?.[id];
-    return `<span class="account${p && !p.ready ? ' off' : ''}" title="${esc(p?.ready ? tr('connected') : problem(id))}"><span class="dot ${p?.ready ? id : ''}"></span>${name}</span>`;
+    const windows = windowsOf(id);
+    const fullest = Math.max(...windows.map((w) => w.used));
+    const title = [p?.ready ? tr('connected') : problem(id), ...windows.map((w) => `${limitName(w)}: ${tr('limitUsed', { n: w.used })}`)].join('\n');
+    return `<span class="account${p && !p.ready ? ' off' : ''}" title="${esc(title)}"><span class="dot ${p?.ready ? id : ''}"></span>${name}${p?.ready && windows.length ? meter(fullest) : ''}</span>`;
   }).join('');
+  $('#accounts').ariaLabel = `${tr('status')}: ${Object.values(PROVIDER).join(', ')}`;
 }
+
+/** A line above the question box when a limit of a model in use is nearly reached. */
+function renderLimitHint() {
+  const el = $('#limit-hint');
+  const seen = store.get('limitSeen', {});
+  const [warning] = [...new Set([state.choice.provider, sideChoice().provider])].flatMap((id) => windowsOf(id).map((w) => {
+    const window = `${id} ${w.minutes} ${w.scope ?? ''}`;
+    // Said again at the next step, and after the limit has started over
+    return { ...w, id, window, key: `${w.used >= 100 ? 100 : w.used >= NEARLY_FULL ? NEARLY_FULL : HIGH} ${Math.round((w.resetsAt ?? 0) / 36e5)}` };
+  })).filter((w) => w.used >= HIGH && seen[w.window] !== w.key).sort((a, b) => b.used - a.used);
+  el.hidden = !warning;
+  if (!warning) return;
+  Object.assign(el.dataset, { window: warning.window, key: warning.key });
+  const text = tr(warning.used >= 100 ? 'limitFull' : 'limitWarn', { name: PROVIDER[warning.id], limit: limitName(warning), n: warning.used });
+  el.innerHTML = `<span>${esc(text)}${warning.resetsAt ? ` ${esc(tr('resets', { time: clock(warning.resetsAt) }))}` : ''}</span><button data-act="status">${esc(tr('limits'))}</button>
+    <button class="icon-btn" data-act="close-limit-hint" aria-label="${esc(tr('close'))}">${ICONS.close}</button>`;
+}
+
+function renderStatus() {
+  const dialog = $('#status');
+  if (!dialog.open) return;
+  const refreshing = $('[data-act="refresh-limits"]', dialog) === document.activeElement;
+  const updated = Math.max(...Object.values(state.limits).map((l) => l.at));
+  dialog.innerHTML = `<header><h2>${esc(tr('status'))}</h2><button class="icon-btn" data-act="close-status" aria-label="${esc(tr('close'))}">${ICONS.close}</button></header>
+    <div>${Object.entries(PROVIDER).map(([id, name]) => {
+    const p = state.providers?.[id];
+    const windows = windowsOf(id);
+    return `<section class="provider"><h3><span class="dot ${p?.ready ? id : ''}"></span>${name}<small>${esc(p?.ready ? tr('connected') : problem(id))}</small></h3>
+      ${!p?.ready ? '' : windows.map((w) => `<div class="limit"><span><b>${esc(limitName(w))}</b><span>${esc(tr('limitUsed', { n: w.used }))}</span></span>${meter(w.used)}
+        ${w.resetsAt ? `<small>${esc(tr('resets', { time: clock(w.resetsAt) }))}</small>` : ''}</div>`).join('') || `<p>${esc(tr('noLimits'))}</p>`}</section>`;
+  }).join('')}</div>
+    <div class="status-foot"><span>${updated > 0 ? esc(tr('updated', { time: clock(updated) })) : ''}</span><button class="text-btn" data-act="refresh-limits">${esc(tr('refresh'))}</button></div>`;
+  if (refreshing) $('[data-act="refresh-limits"]', dialog).focus();
+}
+
+function showLimits(limits) {
+  state.limits = limits;
+  renderAccounts(); renderLimitHint(); renderStatus();
+}
+async function loadLimits() { showLimits(await api('GET', '/limits')); }
+async function showStatus() {
+  $('#status').showModal();
+  renderStatus();
+  await loadLimits();
+}
+// Claude Code or Codex may have been used elsewhere in the meantime
+document.addEventListener('visibilitychange', () => {
+  const oldest = Math.min(...Object.values(state.limits).map((l) => l.at));
+  if (!document.hidden && Date.now() - oldest > 3e5) loadLimits().catch(() => {});
+});
 
 // ---------- Bringing chats over from Claude Code and Codex ----------
 /** With a folder, the list starts with the chats from there. */
@@ -1031,7 +1130,7 @@ const loadSession = attempt(async (id) => {
     state.open = store.get(`open:${id}`, null);
     state.sideChoice = null;
     state.folderHint = null;
-    state.choice = normalizeChoice({ provider: session.provider, model: session.model });
+    state.choice = normalizeChoice({ provider: session.provider, model: session.model, effort: session.effort ?? '' });
   }
   store.set('last', id);
   adopt(session);
@@ -1075,6 +1174,7 @@ function connect() {
   events.onmessage = ({ data }) => {
     const e = JSON.parse(data);
     if (e.type === 'sessions') return refreshSessions();
+    if (e.type === 'limits') return showLimits(e.limits);
     if (e.sessionId !== state.session?.id) {
       if (e.commands?.at(-1)?.status === 'waiting') toast(tr('approveElsewhere', { title: state.sessions.find((s) => s.id === e.sessionId)?.title ?? '' }));
       return;
@@ -1130,6 +1230,10 @@ const actions = {
   imports: () => showImports(),
   'folder-imports': () => showImports(state.folderHint.path),
   'close-hint'() { state.folderHint = null; renderFolderHint(); },
+  status: () => showStatus(),
+  'close-status'() { $('#status').close(); },
+  'refresh-limits': () => loadLimits(),
+  'close-limit-hint'() { store.set('limitSeen', { ...store.get('limitSeen', {}), [$('#limit-hint').dataset.window]: $('#limit-hint').dataset.key }); renderLimitHint(); },
   'close-imports'() { $('#imports').close(); },
   async import(b) {
     const list = b.closest('.import-list');
@@ -1244,7 +1348,7 @@ function relabel() {
   document.querySelectorAll('.foot').forEach((el) => { delete el._key; });
   $('[data-act="language"]').textContent = lang === 'tr' ? 'EN' : 'TR';
   delete $('#panel').dataset.view;
-  renderMain(); renderPanel(); renderSessions(); renderAccounts(); refreshComposers();
+  renderMain(); renderPanel(); renderSessions(); renderAccounts(); refreshComposers(); renderStatus();
 }
 
 // ---------- Start ----------
@@ -1259,3 +1363,4 @@ state.providers = await api('GET', '/providers').catch((err) => { toast(err.mess
 state.choice = normalizeChoice(state.choice);
 renderAccounts();
 refreshComposers();
+loadLimits().catch(() => {}); // only for show

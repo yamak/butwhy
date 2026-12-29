@@ -8,12 +8,15 @@ import { createInterface } from 'node:readline';
 import { childEnv } from './env.js';
 import { PDF_TOOLS } from '../pdf.js';
 import { MissingContextError } from '../errors.js';
+import { claudeEventWindows, claudeUsageWindows } from '../limits.js';
 
+const efforts = ['low', 'medium', 'high', 'xhigh', 'max']; // Claude Code lowers one that a model doesn't have
+const defaultEffort = 'medium'; // what Claude Code uses for the current models behind these names
 const MODELS = [
-  { id: '', label: null },
-  { id: 'opus', label: 'Claude Opus' },
-  { id: 'sonnet', label: 'Claude Sonnet' },
-  { id: 'haiku', label: 'Claude Haiku' },
+  { id: '', label: null, efforts, defaultEffort },
+  { id: 'opus', label: 'Claude Opus', efforts, defaultEffort },
+  { id: 'sonnet', label: 'Claude Sonnet', efforts, defaultEffort },
+  { id: 'haiku', label: 'Claude Haiku', efforts, defaultEffort },
 ];
 
 // Not Claude's own shell: commands go through ButWhy. Claude Code itself keeps these inside the folder, links included
@@ -65,11 +68,19 @@ export function createClaude({ cwd }) {
       });
     },
 
+    limits() {
+      return new Promise((resolve, reject) => {
+        const child = execFile('claude', ['-p', '/usage', '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--setting-sources', ''],
+          { env: childEnv(), cwd, timeout: 20000 }, (err, stdout) => (err ? reject(err) : resolve(claudeUsageWindows(stdout))));
+        child.stdin?.end();
+      });
+    },
+
     /**
      * Every turn runs in a copy of the previous session (--fork-session). Each answer therefore
      * keeps its own unchanging session, and a side question can branch off at any point.
      */
-    async run({ ref, folder, web, terminal, system, prompt, model, onDelta, onFile, onSearch, onCommand, signal }) {
+    async run({ ref, folder, web, terminal, system, prompt, model, effort, onDelta, onFile, onSearch, onCommand, onLimits, signal }) {
       const socket = terminal ? await commandSocket(onCommand) : null;
       const args = [
         '-p', '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
@@ -77,6 +88,7 @@ export function createClaude({ cwd }) {
         '--system-prompt', system,
       ];
       if (model) args.push('--model', model);
+      if (effort) args.push('--effort', effort);
       if (ref) args.push('--resume', ref.sessionId, '--fork-session');
 
       return new Promise((resolve, reject) => {
@@ -93,6 +105,7 @@ export function createClaude({ cwd }) {
           let msg;
           try { msg = JSON.parse(line); } catch { return; }
           if (msg.type === 'system' && msg.subtype === 'init') usedModel = msg.model;
+          else if (msg.type === 'rate_limit_event') onLimits(claudeEventWindows(msg.rate_limit_info));
           else if (msg.type === 'result') result = msg;
           else if (msg.type === 'assistant') {
             for (const b of msg.message.content) {

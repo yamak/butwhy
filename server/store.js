@@ -38,10 +38,10 @@ export class Store {
 
   get(id) { return this.#sessions.get(id); }
 
-  create({ title, provider, model, folder = null, web = false, terminal = 'off' }) {
+  create({ title, provider, model, effort = '', folder = null, web = false, terminal = 'off' }) {
     const now = Date.now();
     const session = {
-      version: 1, id: randomUUID(), title, provider, model, folder, web, terminal, createdAt: now, updatedAt: now,
+      version: 1, id: randomUUID(), title, provider, model, effort, folder, web, terminal, createdAt: now, updatedAt: now,
       threads: { main: { id: 'main', parent: null, anchor: null, messages: [] } },
     };
     this.#sessions.set(session.id, session);

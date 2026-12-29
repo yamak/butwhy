@@ -15,10 +15,11 @@ export class Chat {
   #approvals = new Map(); // commandId -> fn(allowed)
   #pending = new Set(); // runs that may still have to save their answer
 
-  constructor({ store, providers, emit }) {
+  constructor({ store, providers, emit, onLimits = () => {} }) {
     this.store = store;
     this.providers = providers;
     this.emit = emit;
+    this.onLimits = onLimits;
   }
 
   session(id) {
@@ -36,7 +37,7 @@ export class Chat {
   async start(input) {
     const ask = this.#validAsk(input);
     const folder = input.folder ? await openFolder(input.folder) : null;
-    const session = this.store.create({ title: titleFrom(ask.text), provider: ask.provider, model: ask.model, folder, web: input.web === true, terminal: folder ? this.#validTerminal(input.terminal ?? 'off') : 'off' });
+    const session = this.store.create({ title: titleFrom(ask.text), provider: ask.provider, model: ask.model, effort: ask.effort, folder, web: input.web === true, terminal: folder ? this.#validTerminal(input.terminal ?? 'off') : 'off' });
     await this.#ask(session, session.threads.main, ask);
     return session;
   }
@@ -46,7 +47,7 @@ export class Chat {
     const thread = this.thread(session, threadId);
     const ask = this.#validAsk(input);
     if (thread.messages.at(-1)?.status === 'streaming') throw new HttpError(409, 'busy', 'The previous answer is still being written');
-    if (threadId === 'main') Object.assign(session, { provider: ask.provider, model: ask.model });
+    if (threadId === 'main') Object.assign(session, { provider: ask.provider, model: ask.model, effort: ask.effort });
     await this.#ask(session, thread, ask);
     return session;
   }
@@ -270,19 +271,20 @@ export class Chat {
     return { messageId, start, end, quote };
   }
 
-  #validAsk({ text, provider, model }) {
+  #validAsk({ text, provider, model, effort = '' }) {
     if (typeof text !== 'string' || !text.trim()) throw new HttpError(400, 'empty', 'The question is empty');
     if (text.length > 200000) throw new HttpError(413, 'too_long', 'The question is too long');
     if (!Object.hasOwn(this.providers, provider)) throw new HttpError(400, 'bad_model', 'Unknown provider');
     if (typeof model !== 'string' || !/^[\w.:[\]-]{0,80}$/.test(model) || model.startsWith('-')) throw new HttpError(400, 'bad_model', 'Invalid model');
-    return { text: text.trim(), provider, model };
+    if (!['', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) throw new HttpError(400, 'bad_request', 'Invalid effort');
+    return { text: text.trim(), provider, model, effort };
   }
 
-  async #ask(session, thread, { text, provider, model }) {
+  async #ask(session, thread, { text, provider, model, effort }) {
     const now = Date.now();
     const answer = {
       id: randomUUID(), role: 'assistant', text: '', status: 'streaming',
-      provider, model, modelName: null, ref: null, error: null, files: [], searches: [], commands: [], createdAt: now,
+      provider, model, effort, modelName: null, ref: null, error: null, files: [], searches: [], commands: [], createdAt: now,
     };
     thread.messages.push({ id: randomUUID(), role: 'user', text, createdAt: now }, answer);
     session.updatedAt = now;
@@ -341,6 +343,8 @@ export class Chat {
       system: systemPrompt({ folder, web, terminal, guide: folder && await folderGuide(folder) }),
       prompt: ref ? prompt : withTranscript(turns, prompt),
       model: answer.model,
+      effort: answer.effort || null, // null: whatever the tool itself uses
+      onLimits: (windows) => this.onLimits(answer.provider, windows),
       signal: controller.signal,
       onDelta: (text) => {
         if (controller.signal.aborted) return;

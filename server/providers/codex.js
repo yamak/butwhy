@@ -2,6 +2,7 @@ import { spawn, execFile } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { childEnv } from './env.js';
 import { MissingContextError } from '../errors.js';
+import { codexWindows } from '../limits.js';
 import { COMMAND_TOOL } from '../command.js';
 import { callFileTool, FILE_TOOLS } from '../files.js';
 import { PDF_TOOLS, runPdf } from '../pdf.js';
@@ -21,6 +22,7 @@ const TOOL_NOTE = `The read-only sandbox applies to Codex's built-in tools only.
 list_files, search_files, read_file, search_pdf, read_pdf, edit_file, create_file and run_command run in the ButWhy app, outside that sandbox:
 edit_file and create_file really change the learner's folder, and the learner has allowed it.`;
 const DYNAMIC_TOOLS = [...FILE_TOOLS, ...PDF_TOOLS, COMMAND_TOOL].map((tool) => ({ type: 'function', ...tool }));
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']; // the ones both providers know
 const callTool = (folder, name, args) => (Object.hasOwn(runPdf, name) ? runPdf[name](folder, args ?? {}) : callFileTool(folder, name, args));
 
 /** Speaks JSON-RPC with `codex app-server` over stdio. One process serves plain chats, one those with a folder or web search. */
@@ -103,17 +105,26 @@ export function createCodex({ cwd }) {
       try {
         const conn = connect();
         await conn.ready;
-        const { data } = await conn.request('model/list', {});
+        const [{ data }, { config }] = await Promise.all([conn.request('model/list', {}), conn.request('config/read', { includeLayers: false })]);
         const models = data.filter((m) => !m.hidden)
           .sort((a, b) => b.isDefault - a.isDefault)
-          .map((m) => ({ id: m.model, label: m.displayName }));
+          .map((m) => ({
+            id: m.model, label: m.displayName, defaultEffort: config.model_reasoning_effort ?? m.defaultReasoningEffort,
+            efforts: EFFORTS.filter((e) => m.supportedReasoningEfforts?.some((s) => s.reasoningEffort === e)),
+          }));
         return { ready: true, models };
       } catch (err) {
         return { ready: false, reason: err.message, models: [] };
       }
     },
 
-    async run({ ref, folder, web, system, prompt, model, onDelta, onFile, onSearch, onCommand, signal }) {
+    async limits() {
+      const conn = connect();
+      await conn.ready;
+      return codexWindows(await conn.request('account/rateLimits/read'));
+    },
+
+    async run({ ref, folder, web, system, prompt, model, effort, onDelta, onFile, onSearch, onCommand, onLimits, signal }) {
       // A Codex thread keeps the tools it started with
       const toolCount = folder ? DYNAMIC_TOOLS.length : 0;
       if (ref && folder && ref.tools !== toolCount) throw new MissingContextError('Started with other tools');
@@ -175,7 +186,7 @@ export function createCodex({ cwd }) {
               else reject(new Error(p.turn.error?.message ?? 'Codex could not finish the answer'));
             } else if (method === 'closed') reject(p.error);
           });
-          conn.request('turn/start', { threadId, input: [{ type: 'text', text: prompt, text_elements: [] }] })
+          conn.request('turn/start', { threadId, ...(effort && { effort }), input: [{ type: 'text', text: prompt, text_elements: [] }] })
             .then((r) => {
               turnId = r.turn.id;
               if (signal.aborted) conn.request('turn/interrupt', { threadId, turnId }).catch(() => {});
@@ -186,6 +197,7 @@ export function createCodex({ cwd }) {
         signal.removeEventListener('abort', onAbort);
         conn.listeners.delete(threadId);
         conn.callers.delete(threadId);
+        conn.request('account/rateLimits/read').then((r) => onLimits(codexWindows(r))).catch(() => {}); // only for show
       }
     },
 

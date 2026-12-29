@@ -14,8 +14,8 @@ async function setup(t, script = {}) {
   const calls = [];
   const waiting = [];
   const fake = (id) => ({
-    async run({ ref, folder, web, system, prompt, onDelta, onFile, signal }) {
-      calls.push({ id, ref, prompt, folder, web, system });
+    async run({ ref, folder, web, system, prompt, effort, onDelta, onFile, signal }) {
+      calls.push({ id, ref, prompt, folder, web, system, effort });
       if (folder) for (const action of ['read', 'edit', 'read']) onFile({ action, path: 'a.py' });
       if (ref && script.missing) throw new MissingContextError('gone');
       onDelta('answer ');
@@ -134,6 +134,19 @@ test('groups are renamed and removed without touching their chats', async (t) =>
   await again.load();
   assert.deepEqual(again.list().map((s) => s.group), [null, null, null]);
   assert.equal(store.list().length, 3);
+});
+
+test('the thinking level is passed on, kept for a retry and remembered for the main chat', async (t) => {
+  const { chat, calls, settle } = await setup(t);
+  const s = await settle(() => chat.start({ ...ask('one'), effort: 'high' }));
+  const messageId = s.threads.main.messages[1].id;
+  await settle(() => chat.retry(s.id, messageId));
+  await settle(() => chat.branch(s.id, { ...ask('why?'), effort: 'low', parent: 'main', messageId, start: 0, end: 6, quote: 'answer' }));
+  assert.equal(s.effort, 'high', 'a side question does not change the main chat');
+  await settle(() => chat.send(s.id, 'main', ask('two')));
+  assert.deepEqual(calls.map((c) => c.effort), ['high', 'high', 'low', null]);
+  assert.equal(s.effort, '');
+  await assert.rejects(chat.send(s.id, 'main', { ...ask('x'), effort: '--evil' }), { status: 400 });
 });
 
 test('a folder belongs to the whole chat, and changing it starts from the text history', async (t) => {
