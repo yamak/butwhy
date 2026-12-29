@@ -300,7 +300,9 @@ textarea::placeholder { color: var(--ink-3); }
 #steps.beside .step .icon-btn { position: absolute; right: 2px; top: 2px; height: 28px; background: var(--raised); box-shadow: 0 0 0 1px var(--line); }
 #steps.beside .step .icon-btn:not(.confirm) { right: 33px; }
 #steps.beside .add-step input { padding: 5px 0; }
-.steps-beside { --steps: 200px; }
+/* The text only makes way for the column as far as the margin next to it is too small */
+.steps-beside { --steps: clamp(0px, 1152px - 100cqw, 200px); }
+#main.steps-beside:has(#page.wide) { --steps: clamp(0px, 1412px - 100cqw, 200px); }
 .steps-beside #scroll { padding-left: var(--steps); }
 .steps-beside #page.wide { width: min(980px, 100% - 40px); }
 .steps-beside #main-composer { left: calc(var(--steps) / 2); width: min(752px, 100% - 24px - var(--steps)); }

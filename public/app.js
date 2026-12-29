@@ -197,7 +197,7 @@ const setProgress = attempt(async (on) => {
   const { session } = state;
   if (session) {
     const updated = await api('PATCH', `/sessions/${session.id}`, { progress: on });
-    if (state.session?.id === session.id) { state.stepsOpen = false; adopt(updated); }
+    if (state.session?.id === session.id) { state.stepsOpen = false; keepReadingPlace(() => adopt(updated)); }
   } else { state.progress = on; store.set('progress', on); }
   refreshComposers();
 });
@@ -1298,7 +1298,8 @@ function connect() {
     if (e.type === 'progress') {
       if (state.session.progress?.working && !e.progress.working && (e.failed || !e.progress.steps.length)) toast(tr(e.failed ? 'stepsFailed' : 'noSteps'));
       state.session.progress = e.progress;
-      renderProgressButton(); renderSteps(); refreshComposers();
+      keepReadingPlace(() => { renderProgressButton(); renderSteps(); renderMargin(); });
+      refreshComposers();
       return;
     }
     const thread = state.session.threads[e.threadId];
