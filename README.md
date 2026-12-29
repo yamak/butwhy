@@ -27,6 +27,7 @@ You are reading a good explanation and one sentence doesn't click. Ask about it 
 - **Highlight.** Mark a passage without asking anything. Side questions and highlights show up in color on the scrollbar; click one to go there.
 - **Learn by doing.** When trying something teaches more than reading, the answer includes a small interactive example.
 - **Work on real files.** Attach a folder to a chat: the AI reads your notes and code, writes examples into it, and you run them.
+- **See where you are.** The steps of the topic stay in view next to the chat, with the one you are at now. Rename, add or remove steps as you like, or turn *Progress* off. With a folder attached, *Prepare a plan for the folder* works out the whole way from your notes and saves it as a checklist in `.butwhy/progress.md`, which every chat in that folder shares. Nothing is written there until you ask.
 - **Choose how hard it thinks.** Set the thinking level in the model menu. Side questions follow the main chat until you pick another.
 - **Watch your limits.** See how much of your Claude and ChatGPT limits is used, with a warning before you run out.
 - **Mix models.** Read an answer from ChatGPT and ask Claude about it, or the other way round.
@@ -149,6 +150,8 @@ ButWhy, Claude veya ChatGPT'nin cevabını okurken takıldığın yeri seçip or
 Soru kutusunun altındaki **Klasör bağla** ile bilgisayarındaki bir klasörü sohbete bağlayabilirsin. Yapay zekâ oradaki dosyaları okur, düzenler ve örnek kod yazar; kodu sen çalıştırırsın ya da **Terminal** düğmesiyle ona izin verirsin (varsayılan olarak kapalı, istersen her komutta sorar). Klasörde `AGENTS.md` veya `CLAUDE.md` varsa ona uyar. Klasördeki görseller cevabın içinde görünür, PDF'lerde arama yapılabilir (`poppler-utils` gerekir). Güncel bilgi gerektiğinde **Web'de ara** düğmesini açabilirsin.
 
 Sohbet listesinin altındaki **Claude Code veya Codex'ten taşı** ile bu bilgisayardaki eski sohbetlerini kopyalayıp kaldığın yerden devam edebilirsin. Listede bir sohbetin **⋯** menüsünden adını değiştirebilir, onu bir gruba taşıyabilir ya da sürükleyip gruba bırakabilirsin.
+
+Konunun adımları ve şu an hangisinde olduğun sohbetin yanında görünür; adımları değiştirebilir, **İlerleme** düğmesiyle kapatabilirsin. Klasör bağlıysa **Klasör planını hazırla** düğmesi bütün yolu notlarından çıkarıp `.butwhy/progress.md` dosyasına kaydeder; o klasördeki bütün sohbetler bu planı paylaşır. Sen istemeden oraya bir şey yazılmaz.
 
 Düşünme seviyesini model menüsünden seçebilirsin; yan sorular, sen değiştirmedikçe ana sohbetin seviyesini kullanır. Sol alttaki **Claude / ChatGPT** yazısına tıklayınca limitlerinin ne kadarının dolduğunu görürsün.
 

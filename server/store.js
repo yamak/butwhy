@@ -15,6 +15,7 @@ export class Store {
       if (!name.endsWith('.json')) continue;
       try {
         const session = JSON.parse(await readFile(join(this.dir, name), 'utf8'));
+        if (session.progress) session.progress.working = false;
         // The app closed while this answer was being written
         for (const m of Object.values(session.threads).flatMap((t) => t.messages)) {
           if (m.status === 'streaming') m.status = 'stopped';
@@ -38,10 +39,10 @@ export class Store {
 
   get(id) { return this.#sessions.get(id); }
 
-  create({ title, provider, model, effort = '', folder = null, web = false, terminal = 'off' }) {
+  create({ title, provider, model, effort = '', folder = null, web = false, terminal = 'off', progress = null }) {
     const now = Date.now();
     const session = {
-      version: 1, id: randomUUID(), title, provider, model, effort, folder, web, terminal, createdAt: now, updatedAt: now,
+      version: 1, id: randomUUID(), title, provider, model, effort, folder, web, terminal, progress, createdAt: now, updatedAt: now,
       threads: { main: { id: 'main', parent: null, anchor: null, messages: [] } },
     };
     this.#sessions.set(session.id, session);

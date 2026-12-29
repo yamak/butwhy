@@ -3,7 +3,9 @@ import { HttpError, MissingContextError } from './errors.js';
 import { runCommand } from './command.js';
 import { folderGuide, openFolder, readImage } from './files.js';
 import { listImports, readImport } from './imports.js';
-import { askText, systemPrompt, withTranscript } from './prompts.js';
+import { planSources, readPlan, writePlan } from './plan.js';
+import { applyReport, editSteps, hideBlocks, progressNote } from './progress.js';
+import { askText, outlineRequest, systemPrompt, withTranscript } from './prompts.js';
 
 const titleFrom = (text) => {
   const line = text.trim().replace(/\s+/g, ' ');
@@ -28,6 +30,19 @@ export class Chat {
     return session;
   }
 
+  /** The chat as the page opens it, with the steps as they are in the folder now. */
+  open(id) {
+    const session = this.session(id);
+    this.#readPlan(session);
+    return session;
+  }
+
+  #readPlan(session) { if (session.progress?.on && !session.progress.working) readPlan(session.folder, session.progress); }
+
+  #writePlan(session) {
+    try { writePlan(session.folder, session.progress); } catch (err) { console.error('Could not save the steps in the folder:', err.message); }
+  }
+
   thread(session, id) {
     const thread = Object.hasOwn(session.threads, id) && session.threads[id];
     if (!thread) throw new HttpError(404, 'not_found', 'Side question not found');
@@ -37,7 +52,8 @@ export class Chat {
   async start(input) {
     const ask = this.#validAsk(input);
     const folder = input.folder ? await openFolder(input.folder) : null;
-    const session = this.store.create({ title: titleFrom(ask.text), provider: ask.provider, model: ask.model, effort: ask.effort, folder, web: input.web === true, terminal: folder ? this.#validTerminal(input.terminal ?? 'off') : 'off' });
+    const session = this.store.create({ title: titleFrom(ask.text), provider: ask.provider, model: ask.model, effort: ask.effort, folder, web: input.web === true, terminal: folder ? this.#validTerminal(input.terminal ?? 'off') : 'off',
+      progress: input.progress === true ? { on: true, steps: [], current: null } : null });
     await this.#ask(session, session.threads.main, ask);
     return session;
   }
@@ -161,6 +177,7 @@ export class Chat {
     const folder = path === null ? null : await openFolder(path);
     if (folder !== session.folder) session.terminal = 'off'; // it was turned on for the other folder
     session.folder = folder;
+    this.#readPlan(session);
     await this.#save(session);
     return session;
   }
@@ -171,6 +188,68 @@ export class Chat {
     session.web = on === true;
     await this.#save(session);
     return session;
+  }
+
+  /** Turns the outline of the topic on or off, works it out again ('renew'), or takes the learner's version of its steps. */
+  async setProgress(sessionId, value) {
+    const session = this.session(sessionId);
+    const renew = value === 'renew';
+    if (typeof value !== 'boolean' && !renew && !session.progress) throw new HttpError(400, 'bad_request', 'The progress view is off');
+    const progress = session.progress ??= { on: false, steps: [], current: null };
+    if (typeof value === 'boolean' || renew) progress.on = value !== false;
+    if (progress.on) this.#readPlan(session);
+    if (typeof value === 'object') {
+      editSteps(progress, value?.steps);
+      if (progress.file) this.#writePlan(session);
+    }
+    const busy = session.threads.main.messages.at(-1)?.status === 'streaming';
+    if (renew && busy) throw new HttpError(409, 'busy', 'The previous answer is still being written');
+    if (renew || (value === true && !progress.steps.length && !busy)) this.#outline(session, renew);
+    await this.#save(session);
+    return session;
+  }
+
+  /** Works out the steps of a chat that already has answers. Uses no tools and leaves the conversation as it is.
+      Only with `save`, when the learner asked for a plan of the folder, does it write a file there. */
+  #outline(session, save) {
+    const { main } = session.threads, { progress, folder } = session;
+    const last = main.messages.at(-1), key = `outline ${session.id}`;
+    if (this.#runs.has(key)) return;
+    const controller = new AbortController();
+    this.#runs.set(key, controller);
+    progress.working = true;
+    const blocks = hideBlocks();
+    let failed = false;
+    const none = () => {};
+    // The start of every message is enough to see the topics, and keeps a long chat cheap. The last ones show where the learner is
+    const turns = this.#lineage(session, main);
+    const size = Math.max(80, Math.min(600, Math.floor(60000 / turns.length)));
+    const short = turns.map((t, i) => {
+      const max = i >= turns.length - 4 ? 4000 : size;
+      return { ...t, text: t.text.length > max ? `${t.text.slice(0, max)}…` : t.text };
+    });
+    const before = progress.steps;
+    const run = Promise.resolve(folder ? planSources(folder) : []).then((files) => this.providers[session.provider].run({
+      ref: null, folder: null, web: false, terminal: false, system: systemPrompt({ progress: true }),
+      prompt: withTranscript(short, outlineRequest(files, before)),
+      model: session.model, effort: 'low', signal: controller.signal, onDelta: (text) => blocks.push(text),
+      onFile: none, onSearch: none, onCommand: none, onLimits: (windows) => this.onLimits(session.provider, windows),
+    })).then(() => {
+      // An answer or the learner may have changed the steps in the meantime
+      const report = blocks.reports()[0];
+      if (!report) throw new Error('The answer had no steps in it');
+      if (progress.steps !== before || !report.steps?.length) return;
+      const next = { ...progress, file: false, steps: structuredClone(before) };
+      applyReport(next, [], { ...report, new: true }, last.id, true);
+      Object.assign(progress, { steps: next.steps, current: next.current });
+      if (save && folder && session.folder === folder) this.#writePlan(session);
+    }).catch((err) => { failed = true; if (!controller.signal.aborted) console.error('Could not work out the steps:', err.message); }).then(async () => {
+      this.#runs.delete(key);
+      progress.working = false;
+      this.emit({ type: 'progress', sessionId: session.id, progress, failed });
+      await this.store.save(session);
+    }).catch((err) => console.error('Could not save:', err)).finally(() => this.#pending.delete(run));
+    this.#pending.add(run);
   }
 
   /** 'off', 'ask' before every command, or 'auto'. */
@@ -209,6 +288,7 @@ export class Chat {
   async removeSession(sessionId) {
     const session = this.session(sessionId);
     Object.values(session.threads).forEach((t) => this.#abortAll(t));
+    this.#runs.get(`outline ${sessionId}`)?.abort();
     await this.store.remove(sessionId);
     this.emit({ type: 'sessions' });
   }
@@ -328,19 +408,38 @@ export class Chat {
       && (previous.folder ?? null) === folder && previous.ref;
 
     const turns = this.#lineage(session, thread, index);
-    const prompt = turns.pop().text;
+    this.#readPlan(session);
+    // Side questions leave the outline alone: it follows the main chat
+    const outline = thread.id === 'main' && session.progress?.on ? structuredClone(session.progress) : null;
+    const prompt = turns.pop().text + (outline ? progressNote(outline) : '');
+    let steps = outline?.steps;
+    let blocks; // hidden everywhere, because a side question can imitate the ones it sees in the history
     const controller = new AbortController();
     this.#runs.set(answer.id, controller);
 
     const emit = (event) => this.emit({ sessionId: session.id, threadId: thread.id, messageId: answer.id, ...event });
     const changed = () => emit({ type: 'activity', files: answer.files, searches: answer.searches, commands: answer.commands });
     const terminal = !!folder && (session.terminal ?? 'off') !== 'off';
+    const write = (text) => {
+      if (!text) return;
+      emit({ type: 'delta', at: answer.text.length, text });
+      answer.text += text;
+    };
+    // The first outline comes ahead of the text, so it shows while the answer is still being written
+    const report = () => {
+      const reports = outline ? blocks?.reports() ?? [] : [];
+      if (!reports.length) return;
+      this.#readPlan(session); // the file may have been edited since the question
+      for (const r of reports) steps = applyReport(session.progress, steps, r, answer.id);
+      if (session.progress.file) this.#writePlan(session);
+      emit({ type: 'progress', progress: session.progress });
+    };
     const attempt = async (ref) => this.providers[answer.provider].run({
       ref,
       folder,
       web,
       terminal,
-      system: systemPrompt({ folder, web, terminal, guide: folder && await folderGuide(folder) }),
+      system: systemPrompt({ folder, web, terminal, progress: !!outline, guide: folder && await folderGuide(folder) }),
       prompt: ref ? prompt : withTranscript(turns, prompt),
       model: answer.model,
       effort: answer.effort || null, // null: whatever the tool itself uses
@@ -348,8 +447,8 @@ export class Chat {
       signal: controller.signal,
       onDelta: (text) => {
         if (controller.signal.aborted) return;
-        emit({ type: 'delta', at: answer.text.length, text });
-        answer.text += text;
+        write((blocks ??= hideBlocks()).push(text));
+        report();
       },
       onFile: ({ action, path }) => {
         const known = answer.files.find((f) => f.path === path);
@@ -378,7 +477,8 @@ export class Chat {
     } finally {
       this.#runs.delete(answer.id);
     }
-    emit({ type: 'message', message: answer });
+    if (blocks) write(blocks.end());
+    emit({ type: 'message', message: answer, progress: session.progress ?? null });
     await this.#save(session).catch((err) => console.error('Could not save:', err));
   }
 }

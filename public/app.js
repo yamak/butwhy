@@ -23,6 +23,7 @@ const ICONS = {
   check: svg('<path d="m5 10.5 3.3 3.3L15 6.7"/>'),
   folder: svg('<path d="M3 6.2A1.7 1.7 0 0 1 4.7 4.5h3l1.8 2h5.8A1.7 1.7 0 0 1 17 8.2v5.6a1.7 1.7 0 0 1-1.7 1.7H4.7A1.7 1.7 0 0 1 3 13.8Z"/>'),
   web: svg('<circle cx="10" cy="10" r="6.5"/><path d="M3.5 10h13M10 3.5c4 4 4 9 0 13M10 3.5c-4 4-4 9 0 13"/>'),
+  steps: svg('<path d="M5 5.5v9"/><circle cx="5" cy="4.5" r="1.6"/><circle cx="5" cy="15.5" r="1.6" fill="currentColor"/><path d="M10 4.5h6.5M10 10h6.5M10 15.5h6.5"/>'),
   terminal: svg('<rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="m6.5 8 2.3 2-2.3 2M10.5 12.5h3"/>'),
   back: svg('<path d="M11.5 5 6.5 10l5 5"/>'),
 };
@@ -43,6 +44,8 @@ const state = {
   limits: {},          // provider -> { windows, at }
   folder: null,        // attached folder of a chat that has not started yet
   terminal: 'off',     // the same for running commands
+  stepsOpen: false,    // the names of the steps lie over the text
+  progress: store.get('progress', true), // the outline of the topic, in a chat that has not started yet
   web: false,          // web search in a chat that has not started yet
   folderHint: null,    // { path, count }: older chats found for a folder that was just attached
   dragging: null,      // id of the chat being dragged in the list
@@ -187,6 +190,107 @@ const setWeb = attempt(async (on) => {
   refreshComposers();
 });
 
+// ---------- Progress ----------
+// In a chat without steps the button offers to work them out, also when that found none or failed before
+const progressOn = () => (state.session ? hasSteps() : state.progress);
+const setProgress = attempt(async (on) => {
+  const { session } = state;
+  if (session) {
+    const updated = await api('PATCH', `/sessions/${session.id}`, { progress: on });
+    if (state.session?.id === session.id) { state.stepsOpen = false; adopt(updated); }
+  } else { state.progress = on; store.set('progress', on); }
+  refreshComposers();
+});
+
+const editSteps = async (change) => {
+  const { session } = state;
+  const updated = await api('PATCH', `/sessions/${session.id}`, { progress: { steps: change(session.progress.steps).map(({ id, title }) => ({ id, title })) } });
+  if (state.session?.id === session.id) adopt(updated);
+};
+
+/** There is something to show: a chat about a single question has no steps. */
+const hasSteps = () => !!(state.session?.progress?.on && (state.session.progress.steps.length || state.session.progress.working));
+
+/** Where the learner is, readable without a click: the step, and how far along it is. */
+function renderProgressButton() {
+  const button = $('#progress-btn');
+  button.hidden = !hasSteps();
+  if (button.hidden) return;
+  const { steps, current, working } = state.session.progress;
+  const at = steps.findIndex((s) => s.id === current);
+  const next = steps.slice(at + 1).find((s) => !s.seen);
+  // Parts belong to the step above them, so the count is about the steps themselves
+  const main = steps.filter((s) => !s.sub);
+  const mainAt = main.indexOf(steps.slice(0, at + 1).findLast((s) => !s.sub));
+  button.innerHTML = `<span class="progress-text">${steps.length && !working ? `${mainAt < 0 ? '' : `<b>${mainAt + 1}/${main.length}</b>`}<span>${esc(steps[at]?.title ?? tr('progress'))}</span>` : `<span>${esc(tr('progressWait'))}</span>`}</span>
+    <span class="segments${steps.length && !working ? '' : ' working'}">${working ? '<i></i>' : main.map((s, i) => `<i class="${i === mainAt ? 'now' : s.seen ? 'seen' : ''}"></i>`).join('') || '<i></i>'}</span>`;
+  button.title = [at < 0 ? tr('progress') : `${mainAt < 0 ? '' : `${tr('stepOf', { n: mainAt + 1, total: main.length })}: `}${steps[at].title}`, next && tr('next', { title: next.title })].filter(Boolean).join('\n');
+}
+
+/** The names stand in a column of their own next to the text, unless it is too narrow or the learner folded them. */
+const stepsBeside = () => hasSteps() && !store.get('stepsFolded', false) && $('#main').clientWidth >= 820;
+const stepsShown = () => stepsBeside() || state.stepsOpen;
+
+/** The steps as a thin line of dots at the edge. It opens to show their names. */
+function renderSteps() {
+  const el = $('#steps');
+  const { session } = state;
+  el.hidden = !hasSteps();
+  $('#main').classList.toggle('has-steps', !el.hidden);
+  $('#main').classList.toggle('steps-beside', stepsBeside());
+  if (el.hidden) { el.innerHTML = ''; return; }
+  const open = stepsShown();
+  if ($('.rename', el)) return; // a name is being typed
+  const { steps, current, file, working } = session.progress;
+  const plan = session.folder && !file ? 'preparePlan' : 'renewSteps';
+  const typed = $('.add-step input', el), text = typed?.value ?? '', focused = typed && typed === document.activeElement;
+  const scrolled = $('.steps', el)?.scrollTop ?? 0;
+  const at = steps.findIndex((s) => s.id === current);
+  const place = steps[at]?.title ?? tr('progress');
+  const parent = steps[at]?.sub ? steps.slice(0, at).findLast((s) => !s.sub) : null;
+  el.classList.toggle('open', open);
+  el.classList.toggle('beside', stepsBeside());
+  el.innerHTML = `<div class="steps-body"${open ? '' : ' inert'}>
+    <header><h2>${esc(tr('progress'))}</h2><button class="icon-btn" data-act="progress" aria-label="${esc(tr('close'))}" title="${esc(tr('closeEsc'))}">${ICONS.back}</button></header>
+    <div class="steps">${steps.length ? `<ol>${steps.map((s) => `<li class="step${s.id === current ? ' now' : s.seen ? ' seen' : ''}${s.sub ? ' sub' : ''}${s === parent ? ' inside' : ''}" data-step="${s.id}"${s.id === current ? ' aria-current="step"' : ''}>
+      <button class="step-name" data-act="show-step"${s.messageId ? '' : ' disabled'}><span>${esc(s.title)}</span>${s.id === current ? `<small>${esc(tr('hereNow'))}</small>` : ''}</button>
+      <button class="icon-btn" data-act="rename-step" aria-label="${esc(`${tr('rename')}: ${s.title}`)}" title="${esc(tr('rename'))}">${ICONS.pencil}</button>
+      <button class="icon-btn confirm" data-act="delete-step" aria-label="${esc(`${tr('delete')}: ${s.title}`)}" title="${esc(tr('delete'))}">${ICONS.trash}</button></li>`).join('')}</ol>
+      <form class="add-step">${ICONS.plus}<input placeholder="${esc(tr('addStep'))}" aria-label="${esc(tr('addStep'))}" maxlength="80"></form>
+      <button class="renew-steps" data-act="renew-steps" title="${esc(tr(`${plan}Hint`))}"${working ? ' disabled' : ''}>${ICONS.retry}<span>${esc(tr(working ? 'progressWait' : plan))}</span></button>`
+    : `<span class="steps-icon">${ICONS.steps}</span><p>${esc(tr('progressWait'))}</p>`}</div></div>
+    ${open ? '' : `<button class="steps-open" data-act="progress" aria-expanded="false" aria-label="${esc(place)}" title="${esc(place)}"></button>`}`;
+  const box = $('.steps', el), here = `${session.id} ${current} ${open}`;
+  box.scrollTop = scrolled;
+  // Bring the learner's place into view when it moved, and otherwise leave the list where they scrolled it
+  if (el.dataset.here !== here) {
+    el.dataset.here = here;
+    const now = $('.step.now', box)?.getBoundingClientRect(), view = box.getBoundingClientRect();
+    if (now && (now.top < view.top || now.bottom > view.bottom - 40)) box.scrollTop += now.top - view.top - view.height / 3;
+  }
+  const input = $('.add-step input', el);
+  if (!input) return;
+  input.value = text;
+  if (focused) input.focus({ preventScroll: true });
+  input.form.addEventListener('submit', attempt(async (e) => {
+    e.preventDefault();
+    const title = input.value.trim();
+    if (!title) return;
+    input.value = '';
+    await editSteps((all) => [...all, { title }]);
+  }));
+}
+
+/** Opens or folds the names. Without room for the column they lie over the text for a moment. */
+function openSteps(open) {
+  if ($('#main').clientWidth >= 820) { store.set('stepsFolded', !open); state.stepsOpen = false; } else state.stepsOpen = open;
+  keepReadingPlace(() => { renderSteps(); renderMargin(); });
+  if (state.stepsOpen) $('#steps header .icon-btn')?.focus({ preventScroll: true });
+}
+document.addEventListener('pointerdown', (e) => {
+  if (state.stepsOpen && !e.target.closest('#steps, #progress-btn, .pick-progress')) openSteps(false);
+});
+
 // ---------- Running commands ----------
 const terminalMode = () => (state.session ? state.session.terminal : state.terminal) ?? 'off';
 const setTerminal = attempt(async (mode) => {
@@ -306,8 +410,8 @@ function createComposer({ placeholder, choice, setChoice, onSend, onStop, withTo
   const el = document.createElement('form');
   el.className = 'composer';
   el.innerHTML = `<textarea rows="1"></textarea>
-    <div class="composer-bar"><div class="composer-options">${withTools ? '<button type="button" class="model-btn pick-folder"></button><button type="button" class="model-btn pick-web"></button><button type="button" class="model-btn pick-terminal"></button>' : ''}</div><button type="button" class="model-btn pick-model"></button><button class="send"></button></div>`;
-  const input = $('textarea', el), model = $('.pick-model', el), folder = $('.pick-folder', el), web = $('.pick-web', el), terminal = $('.pick-terminal', el), send = $('.send', el);
+    <div class="composer-bar"><div class="composer-options">${withTools ? '<button type="button" class="model-btn pick-folder"></button><button type="button" class="model-btn pick-web"></button><button type="button" class="model-btn pick-progress"></button><button type="button" class="model-btn pick-terminal"></button>' : ''}</div><button type="button" class="model-btn pick-model"></button><button class="send"></button></div>`;
+  const input = $('textarea', el), model = $('.pick-model', el), folder = $('.pick-folder', el), web = $('.pick-web', el), progress = $('.pick-progress', el), terminal = $('.pick-terminal', el), send = $('.send', el);
   let busy = false;
   const fit = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 260)}px`; };
   const refresh = () => {
@@ -327,8 +431,15 @@ function createComposer({ placeholder, choice, setChoice, onSend, onStop, withTo
       web.classList.toggle('on', webOn());
       web.setAttribute('aria-pressed', webOn());
       web.title = tr('webHint');
+      web.ariaLabel = tr('web');
+      progress.innerHTML = `${ICONS.steps}<span>${esc(tr('progress'))}</span>`;
+      progress.classList.toggle('on', progressOn());
+      progress.setAttribute('aria-pressed', progressOn());
+      progress.title = tr('progressHint');
+      progress.ariaLabel = tr('progress');
       const mode = terminalMode();
       terminal.hidden = !currentFolder();
+      terminal.ariaLabel = tr(mode === 'off' ? 'terminal' : mode === 'ask' ? 'terminalAsks' : 'terminalAuto');
       terminal.innerHTML = `${ICONS.terminal}<span>${esc(tr(mode === 'off' ? 'terminal' : mode === 'ask' ? 'terminalAsks' : 'terminalAuto'))}</span>`;
       terminal.classList.toggle('on', mode !== 'off');
       terminal.classList.toggle('auto', mode === 'auto');
@@ -355,6 +466,7 @@ function createComposer({ placeholder, choice, setChoice, onSend, onStop, withTo
   model.addEventListener('click', (e) => { e.stopPropagation(); modelMenu(model, choice(), (c) => { setChoice(c); refresh(); }); });
   terminal?.addEventListener('click', (e) => { e.stopPropagation(); if ($('.terminal-menu')) closeMenu(); else terminalMenu(terminal); });
   web?.addEventListener('click', () => setWeb(!webOn()));
+  progress?.addEventListener('click', () => setProgress(!progressOn()));
   folder?.addEventListener('click', (e) => { e.stopPropagation(); if ($('.folder-menu')) closeMenu(); else folderMenu(folder); });
   refresh();
   return { el, input, refresh, setBusy(b) { busy = b; refresh(); } };
@@ -368,7 +480,7 @@ const mainComposer = createComposer({
   onStop: () => stopThread('main'),
   onSend: async (text) => {
     if (!state.session) {
-      const session = await api('POST', '/sessions', { text, folder: state.folder, web: state.web, terminal: state.terminal, ...state.choice });
+      const session = await api('POST', '/sessions', { text, folder: state.folder, web: state.web, terminal: state.terminal, progress: state.progress, ...state.choice });
       adopt(session);
       location.hash = session.id;
     } else {
@@ -603,6 +715,8 @@ function renderMain() {
   renderApproval();
   document.body.classList.toggle('empty', !session);
   document.title = session ? `${session.title} · ButWhy` : 'ButWhy';
+  renderProgressButton();
+  renderSteps();
   if (document.activeElement !== $('#title')) $('#title').value = session?.title ?? '';
   mainComposer.setBusy(isBusy(session?.threads.main));
   if (!session) {
@@ -838,6 +952,7 @@ document.addEventListener('keydown', (e) => {
     if ($('dialog[open]')) return; // the browser closes it
     if ($('.menu')) closeMenu();
     else if (!asker.hidden) hideAsker();
+    else if (state.stepsOpen) openSteps(false);
     else if (state.open) openThread(null);
     return;
   }
@@ -958,7 +1073,7 @@ async function changeGroup(from, to) {
 }
 
 /** Turns a row of the list into a text field. Enter or leaving it saves, Escape does not. */
-function renameInList(row, value, label, maxLength, save) {
+function renameInList(row, value, label, maxLength, save, redraw = renderSessions) {
   const input = document.createElement('input');
   Object.assign(input, { className: 'rename', value, maxLength, spellcheck: false, ariaLabel: label });
   row.replaceChildren(input);
@@ -970,7 +1085,7 @@ function renameInList(row, value, label, maxLength, save) {
     done = true;
     const next = input.value.trim();
     input.remove();
-    try { if (keep && next && next !== value) await save(next); } finally { renderSessions(); }
+    try { if (keep && next && next !== value) await save(next); } finally { redraw(); }
   });
   input.addEventListener('blur', () => finish(true));
   input.addEventListener('keydown', (e) => {
@@ -1115,7 +1230,7 @@ function adopt(session) {
 const loadSession = attempt(async (id) => {
   hideAsker();
   if (!id) {
-    Object.assign(state, { session: null, open: null, folder: null, web: false, terminal: 'off', folderHint: null });
+    Object.assign(state, { session: null, open: null, folder: null, web: false, progress: store.get('progress', true), terminal: 'off', folderHint: null });
     refreshComposers();
     renderMain(); renderPanel(); renderSessions();
     if (matchMedia('(hover: hover)').matches) mainComposer.input.focus();
@@ -1129,6 +1244,7 @@ const loadSession = attempt(async (id) => {
     $('#thread').innerHTML = '';
     state.open = store.get(`open:${id}`, null);
     state.sideChoice = null;
+    state.stepsOpen = false;
     state.folderHint = null;
     state.choice = normalizeChoice({ provider: session.provider, model: session.model, effort: session.effort ?? '' });
   }
@@ -1179,6 +1295,12 @@ function connect() {
       if (e.commands?.at(-1)?.status === 'waiting') toast(tr('approveElsewhere', { title: state.sessions.find((s) => s.id === e.sessionId)?.title ?? '' }));
       return;
     }
+    if (e.type === 'progress') {
+      if (state.session.progress?.working && !e.progress.working && (e.failed || !e.progress.steps.length)) toast(tr(e.failed ? 'stepsFailed' : 'noSteps'));
+      state.session.progress = e.progress;
+      renderProgressButton(); renderSteps(); refreshComposers();
+      return;
+    }
     const thread = state.session.threads[e.threadId];
     const i = thread?.messages.findIndex((m) => m.id === e.messageId) ?? -1;
     if (i < 0) return;
@@ -1191,6 +1313,7 @@ function connect() {
     }
     if (e.type === 'activity') { Object.assign(m, { files: e.files, searches: e.searches, commands: e.commands }); renderApproval(); return scheduleAnswer(m.id); }
     thread.messages[i] = e.message;
+    if (e.progress) { state.session.progress = e.progress; refreshComposers(); }
     renderMain();
     renderPanel();
   };
@@ -1244,6 +1367,23 @@ const actions = {
       $('#imports').close();
       location.hash = id;
     } finally { list.inert = false; }
+  },
+  progress() { openSteps(!stepsShown()); },
+  'renew-steps': () => setProgress('renew'),
+  'show-step'(b) {
+    const step = state.session.progress.steps.find((s) => s.id === b.closest('.step').dataset.step);
+    if (state.stepsOpen) openSteps(false);
+    $(`#thread .msg[data-id="${step.messageId}"]`)?.scrollIntoView({ block: 'start', behavior: motion() });
+  },
+  'rename-step'(b) {
+    const row = b.closest('.step'), id = row.dataset.step;
+    renameInList(row, state.session.progress.steps.find((s) => s.id === id).title, tr('stepName'), 80,
+      (title) => editSteps((all) => all.map((s) => (s.id === id ? { ...s, title } : s))), renderSteps);
+  },
+  async 'delete-step'(b) {
+    if (!confirmed(b)) return;
+    const id = b.closest('.step').dataset.step;
+    await editSteps((all) => all.filter((s) => s.id !== id));
   },
   notes() { openThread(state.open === 'list' ? null : 'list'); },
   'close-panel'() { openThread(null); },
@@ -1314,7 +1454,13 @@ $('#scroll').addEventListener('scroll', () => {
   clearTimeout(scrollTimer);
   scrollTimer = setTimeout(() => { if (id && id === state.session?.id) store.set(`scroll:${id}`, $('#scroll').scrollTop); }, 200);
 }, { passive: true });
-new ResizeObserver(() => renderMargin()).observe($('#main'));
+new ResizeObserver(() => { syncSteps(); renderMargin(); }).observe($('#main'));
+/** Shows or folds the names when the room beside the text has changed. */
+function syncSteps() {
+  if (!hasSteps() || stepsBeside() === $('#steps').classList.contains('beside')) return;
+  state.stepsOpen = false;
+  renderSteps();
+}
 
 const setPanelWidth = (w) => {
   const width = Math.round(Math.max(340, Math.min(w, innerWidth * 0.6)));

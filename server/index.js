@@ -102,8 +102,9 @@ export async function start({ port, dataDir, providers }) {
       await Promise.all(Object.values(providers).map(async (p) => [p.id, await p.status()])),
     )],
     ['POST', /^\/api\/sessions$/, (_, body) => chat.start(body)],
-    ['GET', /^\/api\/sessions\/([\w-]+)$/, ([id]) => chat.session(id)],
+    ['GET', /^\/api\/sessions\/([\w-]+)$/, ([id]) => chat.open(id)],
     ['PATCH', /^\/api\/sessions\/([\w-]+)$/, ([id], body) => ('folder' in body ? chat.setFolder(id, body.folder) : 'web' in body ? chat.setWeb(id, body.web)
+      : 'progress' in body ? chat.setProgress(id, body.progress)
       : 'group' in body ? chat.setGroup(id, body.group)
       : 'terminal' in body ? chat.setTerminal(id, body.terminal) : chat.rename(id, body.title))],
     ['DELETE', /^\/api\/sessions\/([\w-]+)$/, async ([id]) => { await chat.removeSession(id); return {}; }],
